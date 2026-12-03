@@ -948,6 +948,9 @@ final class SessionStore: ObservableObject {
             }.prefix(Self.maxArchived)
             kept = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
         }
+        // A chat that leaves the Archive is forgotten, saved copy and all. Left behind, the copy would
+        // count as a chat its app stopped reporting, and the chat would come back as an idle one.
+        for id in history.dismissed.keys where kept[id] == nil { saveSession(nil, id: id) }
         history.dismissed = kept
         if let midRun = history.archivedWhileWorking {
             let active = midRun.filter { kept[$0] != nil }

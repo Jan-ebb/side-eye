@@ -1592,6 +1592,29 @@ enum SelfChecks {
                      "Archive history should stay bounded at \(SessionStore.maxArchived) entries")
         bounded.ingest([], now: now.addingTimeInterval(95 * 86_400))
         precondition(bounded.count(for: .archive) == 0, "Archived entries older than 90 days should expire")
+
+        // A chat that falls out of a full Archive is forgotten. Its saved copy must not stay behind, where
+        // it would count as a chat its app stopped reporting and come back as an idle one.
+        let full = SessionStore(defaults: nil)
+        let first = sample("cap-first", .codex, "Archived first of all", .ready, now)
+        full.ingest([first], now: now)
+        full.hide(first)
+        full.ingest([], now: now.addingTimeInterval(3_600))
+        full.ingest([], now: now.addingTimeInterval(7_200))
+        precondition(full.count(for: .archive) == 1 && full.rows.isEmpty)
+        let newer = (1...SessionStore.maxArchived).map { index in
+            sample("cap-newer-\(index)", .codex, "Archived later \(index)", .ready, now.addingTimeInterval(7_200))
+        }
+        full.ingest(newer, now: now.addingTimeInterval(7_200))
+        full.hide(newer)
+        full.ingest([], now: now.addingTimeInterval(10_800))
+        full.ingest([], now: now.addingTimeInterval(14_400))
+        precondition(full.count(for: .archive) == SessionStore.maxArchived && full.session(id: first.id) == nil,
+                     "The oldest archived chat should leave a full Archive")
+        precondition(full.rows.isEmpty && full.count(for: .later) == 0,
+                     "A chat dropped from the Archive must not come back as an idle chat")
+        full.setQuery("first of all")
+        precondition(full.shownRows.isEmpty, "Search must not find a chat the Archive has dropped")
     }
 
     static func checkOverlay(_ overlay: OverlayController, store: SessionStore, missing: [Shortcut]) {
