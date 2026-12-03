@@ -165,6 +165,10 @@ final class OverlayController {
     /// resting on the test sidebar, a click or keystroke in another app that takes the focus away, or
     /// a key typed while the sidebar holds it.
     var followsPointer = true
+    /// True while a check hands the sidebar a pointer move of its own. Real keys, clicks and focus
+    /// changes stay shut out, which `followsPointer` alone would let back in.
+    private var checkingPointer = false
+    private var sendingTestPointer = false
     var pointerModifiers: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
     var pasteboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
     private var sendingTestKey = false
@@ -216,7 +220,12 @@ final class OverlayController {
         let sidebarContent = HoverHost(rootView: list)
         sidebarContent.wantsLayer = true
         sidebarContent.pointerChanged = { [weak self] entered in self?.pointerChanged(entered) }
-        sidebarContent.pointerMoved = { [weak self] point in self?.pointer.move(to: point) }
+        // During the scripted checks only their own pointer moves count, as with keys: the real pointer
+        // crossing the test sidebar would otherwise select rows of its own.
+        sidebarContent.pointerMoved = { [weak self] point in
+            guard let self, self.followsPointer || self.sendingTestPointer else { return }
+            self.pointer.move(to: point)
+        }
         pointer.showsPalette = { [weak self] in self?.store.palette != nil }
         sidebar.contentView = sidebarContent
         sidebar.hasShadow = false
@@ -431,7 +440,8 @@ final class OverlayController {
     private func highlightRow(_ id: String) {
         // Revealing or scrolling the list can move rows under a stationary pointer. And while chats are
         // marked, or Shift is held to mark up to a clicked row, the pointer selects nothing.
-        guard followsPointer, store.allowsHoverSelection(shiftHeld: pointerModifiers().contains(.shift)),
+        guard followsPointer || checkingPointer,
+              store.allowsHoverSelection(shiftHeld: pointerModifiers().contains(.shift)),
               keyboardSelectionLocation != NSEvent.mouseLocation else { return }
         keyboardSelectionLocation = nil
         if !keyboardPinned { store.keyboardMode = false }
@@ -619,11 +629,14 @@ final class OverlayController {
               let place = pointer.frame(for: .row(other.id)) else {
             preconditionFailure("No row said where it is, so the pointer could select nothing")
         }
-        let wasFollowing = followsPointer, originalModifiers = pointerModifiers, selectedBefore = store.selectedID
-        followsPointer = true
+        let originalModifiers = pointerModifiers, selectedBefore = store.selectedID
+        checkingPointer = true
         keyboardSelectionLocation = nil
+        // No key is down unless the check says so: a Shift held on the real keyboard would stop the pointer
+        // from selecting and fail the check for no fault of the app.
+        pointerModifiers = { [] }
         defer {
-            followsPointer = wasFollowing
+            checkingPointer = false
             pointerModifiers = originalModifiers
             pointer.move(to: nil)
             store.selectedID = selectedBefore
@@ -636,7 +649,9 @@ final class OverlayController {
                                                  clickCount: 0, pressure: 0) else {
                 preconditionFailure("Could not make a pointer move")
             }
+            sendingTestPointer = true
             host.mouseMoved(with: event)
+            sendingTestPointer = false
         }
         point(at: place)
         try? await Task.sleep(for: .milliseconds(120))
@@ -668,7 +683,7 @@ final class OverlayController {
             store.extendMarks(to: away.id)
             precondition(store.hasMarks && store.markedIDs.contains(other.id) && store.markedIDs.contains(away.id),
                          "Shift-clicking after moving the pointer should mark the range")
-            pointerModifiers = originalModifiers
+            pointerModifiers = { [] }
             store.clearMarks()
         }
     }
@@ -724,6 +739,8 @@ final class OverlayController {
         pasteboardText = originalPasteboard
         press("\u{1b}", code: 53)
         precondition(store.query.isEmpty && isShowing)
+        // Leaving search keeps the selection on its last top match. The steps below start from the top row.
+        store.selectedID = store.shownRows.first?.id
         press("\u{f701}", code: 125)
         precondition(store.selectedID == "one")
         // ⇧↓ marks the rows it passes, ⇧↑ takes the last mark back, and Esc drops them and keeps the sidebar.
