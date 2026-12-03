@@ -227,6 +227,10 @@ final class CodexProvider: @unchecked Sendable {
     }
 
     private func database(_ stem: String, current: Int) -> URL? {
+        Self.database(stem, current: current, in: home)
+    }
+
+    static func database(_ stem: String, current: Int, in home: URL) -> URL? {
         let files = FileManager.default
         let preferred = home.appendingPathComponent("\(stem)_\(current).sqlite")
         if files.fileExists(atPath: preferred.path) { return preferred }
@@ -389,17 +393,20 @@ private final class CodexRuntimeMonitor {
             if descriptor >= 0 { disconnect() }
             return
         }
-        if descriptor < 0 {
+        let freshConnection = descriptor < 0
+        if freshConnection {
             guard now.timeIntervalSince(connectionAttempt) >= 5 else { return }
             connect(now: now)
         }
         guard descriptor >= 0 else { return }
+        if freshConnection { waitForReadable(milliseconds: 50) }
         receive(now: now)
         guard let clientID, descriptor >= 0 else {
             if now.timeIntervalSince(connectionAttempt) >= 5 { disconnect() }
             return
         }
 
+        var subscribed = false
         for id in followed.subtracting(workingThreads) {
             guard setFollowing(false, id: id, clientID: clientID) else { return }
             followed.remove(id)
@@ -408,7 +415,18 @@ private final class CodexRuntimeMonitor {
         for id in workingThreads.subtracting(followed) {
             guard setFollowing(true, id: id, clientID: clientID) else { return }
             followed.insert(id)
+            subscribed = true
         }
+        if subscribed {
+            waitForReadable(milliseconds: 50)
+            receive(now: now)
+        }
+    }
+
+    private func waitForReadable(milliseconds: Int32) {
+        guard descriptor >= 0 else { return }
+        var entry = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        _ = Darwin.poll(&entry, 1, milliseconds)
     }
 
     private func connect(now: Date) {

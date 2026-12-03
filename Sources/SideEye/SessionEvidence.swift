@@ -38,8 +38,10 @@ struct SessionEvidenceReader: Sendable {
         guard let thread = Self.id(session, prefix: "codex:"), UUID(uuidString: thread) != nil,
               let activity = session.activityID,
               let turn = activity.split(separator: ":").first.map(String.init),
-              Self.validKey(turn) else { return SessionEvidence() }
-        let database = codexHome.appendingPathComponent("thread_history_1.sqlite")
+              Self.validKey(turn),
+              let database = CodexProvider.database("thread_history", current: 1, in: codexHome) else {
+            return SessionEvidence()
+        }
         let arguments = [thread, turn]
         let metadata = Self.query(database, """
             SELECT status, (
@@ -462,7 +464,8 @@ struct SessionEvidenceReader: Sendable {
         ))
         guard includeTranscript else { return evidence }
         let path = root.appendingPathComponent(DesktopProvider.grokBlobName(prefix + "transcript.replicas." + id))
-        guard let entries = Self.decode(GrokEnvelope<GrokTranscript>.self, at: path, limit: 2_000_000)?.value.entries
+        guard let entries = Self.decode(GrokEnvelope<GrokTranscript>.self, at: path,
+                                        limit: DesktopProvider.grokTranscriptLimit)?.value.entries
         else { return evidence }
         let latestIDs = Set([row?.lastMessageId, row?.newestEntryId].compactMap { $0 })
         let recent = entries.suffix(80)

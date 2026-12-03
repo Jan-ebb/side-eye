@@ -39,11 +39,15 @@ final class DesktopProvider: @unchecked Sendable {
             SELECT composerId, recency, value FROM composerHeaders
             WHERE COALESCE(isArchived, 0) = 0 AND COALESCE(isSubagent, 0) = 0 AND recency >= ?1
             ORDER BY recency DESC LIMIT 60
+        ), bodies AS (
+            SELECT recent.composerId, recent.recency, recent.value,
+                   CASE WHEN length(body.value) < 8000000 AND json_valid(body.value) THEN body.value END AS json
+            FROM recent LEFT JOIN cursorDiskKV AS body ON body.key = 'composerData:' || recent.composerId
         )
-        SELECT recent.composerId, recent.recency, recent.value,
-            CASE WHEN json_valid(body.value) THEN json_extract(body.value, '$.status') END,
-            CASE WHEN json_valid(body.value) THEN json_extract(body.value, '$.lastUpdatedAt') END
-        FROM recent LEFT JOIN cursorDiskKV AS body ON body.key = 'composerData:' || recent.composerId
+        SELECT composerId, recency, value,
+               json_extract(json, '$.status'),
+               json_extract(json, '$.lastUpdatedAt')
+        FROM bodies
         """
         let cutoffMilliseconds = Int64(cutoff.timeIntervalSince1970 * 1000)
         return database.read(query, bind: { sqlite3_bind_int64($0, 1, cutoffMilliseconds) }) { row -> Session? in
@@ -137,7 +141,13 @@ final class DesktopProvider: @unchecked Sendable {
             return []
         }
         let url = root.appending(path: Self.grokBlobName("sand.client.slice.account.\(account).roster.last-roster"))
-        guard let stamp = FileStamp(url: url) else { return [] }
+        guard let stamp = FileStamp(url: url) else {
+            grokRosterURL = nil
+            grokRosterStamp = nil
+            grokRows = []
+            grokAgents = []
+            return []
+        }
         if stamp != grokRosterStamp || url != grokRosterURL {
             if let roster: GrokEnvelope<GrokRoster> = Self.decodeBlob(at: url, maximumSize: 2_000_000) {
                 grokRows = roster.value.rows
@@ -150,6 +160,11 @@ final class DesktopProvider: @unchecked Sendable {
                 }
                 grokRosterURL = url
                 grokRosterStamp = stamp
+            } else if url != grokRosterURL {
+                grokRosterURL = nil
+                grokRosterStamp = nil
+                grokRows = []
+                grokAgents = []
             }
         }
         guard grokRosterURL == url else { return [] }
@@ -271,10 +286,12 @@ final class DesktopProvider: @unchecked Sendable {
         return sentences
     }
 
+    static let grokTranscriptLimit = 8_000_000
+
     private func grokTail(at url: URL, id: String) -> GrokTail? {
         guard let stamp = FileStamp(url: url) else { return nil }
         if let cached = grokTails[id], cached.stamp == stamp { return cached.tail }
-        guard let transcript: GrokEnvelope<GrokTranscriptTail> = Self.decodeBlob(at: url, maximumSize: 4_000_000)
+        guard let transcript: GrokEnvelope<GrokTranscriptTail> = Self.decodeBlob(at: url, maximumSize: Self.grokTranscriptLimit)
         else { return nil }
         let messages = transcript.value.entries.filter { $0.kind == "message" || $0.kind == "send-message" }
         guard let last = messages.last, let timestamp = last.timestampMs else { return nil }

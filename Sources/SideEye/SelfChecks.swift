@@ -352,6 +352,25 @@ enum SelfChecks {
         precondition(!files.fileExists(atPath: history.path + "-wal") && !files.fileExists(atPath: history.path + "-shm")
                      && !files.fileExists(atPath: state.path + "-wal"),
                      "Reading a closed database must not create files beside it")
+
+        let nextState = home.appendingPathComponent("state_6.sqlite")
+        let nextHistory = home.appendingPathComponent("thread_history_2.sqlite")
+        try? files.moveItem(at: state, to: nextState)
+        try? files.moveItem(at: history, to: nextHistory)
+        createFixtureDatabase(at: nextHistory, sql: """
+            CREATE TABLE IF NOT EXISTS thread_items (
+                thread_id TEXT, turn_id TEXT, item_id TEXT, rollout_ordinal INTEGER,
+                item_type TEXT, item_json TEXT
+            );
+            """)
+        let bumped = CodexProvider(home: home).scan()
+        precondition(Set(bumped.map(\.id)) == ["codex:" + finished, "codex:" + stopped],
+                     "CodexProvider should follow bumped SQLite schema versions")
+        if let stoppedSession = bumped.first(where: { $0.id == "codex:" + stopped }) {
+            let evidence = SessionEvidenceReader(codexHome: home).read(stoppedSession, includeTranscript: false)
+            precondition(evidence.activityContext?.contains("interrupted") == true,
+                         "SessionEvidenceReader should resolve bumped thread_history SQLite versions")
+        }
     }
 
     /// First launch turns on "Open at login" only for an installed app, never for a copy macOS will discard.
