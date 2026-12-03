@@ -723,7 +723,7 @@ enum SelfChecks {
         var chosen: [String] = []
         let menu = OverlayController.moreMenu(settings: { chosen.append("settings") }, welcome: { chosen.append("welcome") },
                                               quit: { chosen.append("quit") })
-        precondition(menu.items.map(\.title) == ["Settings…", "Welcome to Side Eye…", "", "Quit Side Eye"]
+        precondition(menu.items.map(\.title) == ["Settings", "Welcome to Side Eye", "", "Quit Side Eye"]
                      && menu.items[2].isSeparatorItem, "Quit has to be reachable from the sidebar")
         for item in menu.items where !item.isSeparatorItem {
             precondition(item.isEnabled && item.action != nil)

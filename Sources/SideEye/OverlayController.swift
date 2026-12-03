@@ -700,7 +700,7 @@ final class OverlayController {
         host.rootView.showMenu()
         try? await Task.sleep(for: .milliseconds(60))
         presentMenu = originalPresent
-        precondition(offered == ["Settings…", "Welcome to Side Eye…", "", "Quit Side Eye"],
+        precondition(offered == ["Settings", "Welcome to Side Eye", "", "Quit Side Eye"],
                      "The three dots should open a menu that ends in Quit")
     }
 
@@ -1691,8 +1691,8 @@ final class OverlayController {
                          quit: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(ClosureMenuItem("Settings…", run: settings))
-        menu.addItem(ClosureMenuItem("Welcome to Side Eye…", run: welcome))
+        menu.addItem(ClosureMenuItem("Settings", run: settings))
+        menu.addItem(ClosureMenuItem("Welcome to Side Eye", run: welcome))
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Quit Side Eye", run: quit))
         return menu

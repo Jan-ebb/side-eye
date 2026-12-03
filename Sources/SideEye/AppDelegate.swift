@@ -132,8 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("Show chats", #selector(showSessions), ""),
             ("Show Archive", #selector(showArchive), ""),
             ("Add chat link…", #selector(addSessionLink), ""),
-            ("Settings…", #selector(showSettings), ","),
-            ("Welcome to Side Eye…", #selector(showWelcome), ""),
+            ("Settings", #selector(showSettings), ","),
+            ("Welcome to Side Eye", #selector(showWelcome), ""),
         ]
         for (title, action, key) in entries {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -385,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Side Eye")
-        let settingsItem = NSMenuItem(title: "Settings…", action: settings, keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: "Settings", action: settings, keyEquivalent: ",")
         settingsItem.target = target
         appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())

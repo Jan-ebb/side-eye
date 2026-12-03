@@ -40,7 +40,7 @@ Once a day Side Eye asks GitHub which release is the newest. When there is a new
 
 ## First run
 
-Side Eye has no Dock icon. It lives in the menu bar and as a small pill on the right edge of your screen. The first time you open it, a welcome window shows which apps it found, how to open the sidebar and what its three statuses mean. It comes back at each launch until you close it, and you can reopen it any time from the menu bar icon under **Welcome to Side Eye…**.
+Side Eye has no Dock icon. It lives in the menu bar and as a small pill on the right edge of your screen. The first time you open it, a welcome window shows which apps it found, how to open the sidebar and what its three statuses mean. It comes back at each launch until you close it, and you can reopen it any time from the menu bar icon under **Welcome to Side Eye**.
 
 - Hover the pill, or press ⌃⌥Space from any app, to open the sidebar.
 - To quit, click the three dots in the sidebar and choose **Quit Side Eye**. The menu bar icon has it too.
