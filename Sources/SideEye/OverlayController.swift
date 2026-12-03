@@ -165,6 +165,7 @@ final class OverlayController {
     /// resting on the test sidebar, a click or keystroke in another app that takes the focus away, or
     /// a key typed while the sidebar holds it.
     var followsPointer = true
+    var pointerModifiers: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
     private var sendingTestKey = false
     var onUndo: (() -> Void)?
     var onShowSettings: (() -> Void)?
@@ -428,8 +429,8 @@ final class OverlayController {
 
     private func highlightRow(_ id: String) {
         // Revealing or scrolling the list can move rows under a stationary pointer. And while chats are
-        // marked the pointer selects nothing, or brushing the mouse would drop the marks.
-        guard followsPointer, store.numberEntry == nil, !store.hasMarks,
+        // marked, or Shift is held to mark up to a clicked row, the pointer selects nothing.
+        guard followsPointer, store.allowsHoverSelection(shiftHeld: pointerModifiers().contains(.shift)),
               keyboardSelectionLocation != NSEvent.mouseLocation else { return }
         keyboardSelectionLocation = nil
         if !keyboardPinned { store.keyboardMode = false }
@@ -617,11 +618,12 @@ final class OverlayController {
               let place = pointer.frame(for: .row(other.id)) else {
             preconditionFailure("No row said where it is, so the pointer could select nothing")
         }
-        let wasFollowing = followsPointer, selectedBefore = store.selectedID
+        let wasFollowing = followsPointer, originalModifiers = pointerModifiers, selectedBefore = store.selectedID
         followsPointer = true
         keyboardSelectionLocation = nil
         defer {
             followsPointer = wasFollowing
+            pointerModifiers = originalModifiers
             pointer.move(to: nil)
             store.selectedID = selectedBefore
         }
@@ -654,6 +656,18 @@ final class OverlayController {
             try? await Task.sleep(for: .milliseconds(120))
             precondition(store.markedIDs == marked && store.selectedID == selected,
                          "The pointer must not drop the marks")
+            store.clearMarks()
+
+            store.selectedID = other.id
+            pointerModifiers = { .shift }
+            point(at: awayPlace)
+            try? await Task.sleep(for: .milliseconds(120))
+            precondition(store.selectedID == other.id,
+                         "Moving the pointer with Shift held must keep the anchor row selected")
+            store.extendMarks(to: away.id)
+            precondition(store.hasMarks && store.markedIDs.contains(other.id) && store.markedIDs.contains(away.id),
+                         "Shift-clicking after moving the pointer should mark the range")
+            pointerModifiers = originalModifiers
             store.clearMarks()
         }
     }

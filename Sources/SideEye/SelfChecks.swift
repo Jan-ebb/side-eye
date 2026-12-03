@@ -588,6 +588,8 @@ enum SelfChecks {
 
         store.selectedID = ids[3]
         precondition(!store.hasMarks, "Moving the selection any other way drops the marks")
+        precondition(store.allowsHoverSelection(shiftHeld: false) && !store.allowsHoverSelection(shiftHeld: true),
+                     "Holding Shift should freeze hover selection until the click marks the range")
         store.extendMarks(to: ids[1])
         precondition(store.markedIDs == Array(ids[1...3]) && store.selectedID == ids[1], "A Shift-click marks from the selected row to the clicked one")
         store.extendMarks(to: ids[4])

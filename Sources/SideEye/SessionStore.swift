@@ -328,6 +328,12 @@ final class SessionStore: ObservableObject {
 
     var hasMarks: Bool { markedIDs.count > 1 }
 
+    /// Moving the pointer over rows selects them unless chats are already marked, numbers are being
+    /// typed, or Shift is held to mark a range with a click.
+    func allowsHoverSelection(shiftHeld: Bool) -> Bool {
+        numberEntry == nil && !hasMarks && !(canMark && shiftHeld)
+    }
+
     /// The marked chats, top to bottom.
     var markedSessions: [Session] {
         guard hasMarks else { return [] }
