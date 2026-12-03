@@ -338,6 +338,12 @@ actor LocalSummaryEngine {
     private final class Worker: @unchecked Sendable {
         // The supervisor holds a read end of Side Eye's liveness pipe. EOF on app exit or
         // force-kill signals the model server, so a crashed app cannot leave a worker.
+        #if arch(x86_64)
+        private static let requestTimeout = "25"
+        #else
+        private static let requestTimeout = "10"
+        #endif
+
         private static let supervisor = """
         directory=$1
         socket=$2
@@ -346,7 +352,9 @@ actor LocalSummaryEngine {
             trap '' TERM HUP INT
             if [ -n "$watcher" ]; then kill "$watcher" 2>/dev/null || :; fi
             /bin/rm -f "$socket"
-            /bin/rmdir "$directory" 2>/dev/null || :
+            case "$directory" in
+                /tmp/side-eye-summary-*) /bin/rm -rf "$directory" 2>/dev/null || : ;;
+            esac
         }
         trap cleanup EXIT
         exec 3<&0
@@ -379,8 +387,10 @@ actor LocalSummaryEngine {
             process.arguments = ["-c", Self.supervisor, "side-eye-summary", directory.path, socket.path,
                                  serverURL.path, "-m", modelURL.path, "--host", socket.path, "--ctx-size", "3072",
                                  "--parallel", "1", "--reasoning", "off", "--no-webui", "--no-slots",
-                                 "--no-cache-prompt", "--timeout", "10", "--log-disable"]
-            process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": directory.path]
+                                 "--no-cache-prompt", "--timeout", Self.requestTimeout, "--log-disable"]
+            process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C",
+                                   "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+                                   "TMPDIR": directory.path]
             process.standardInput = lifetime
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
@@ -417,7 +427,7 @@ actor LocalSummaryEngine {
             request.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
             var arguments = ["-q", "--unix-socket", socket.path, "--noproxy", "*", "--proto", "=http",
                              "--max-redirs", "0", "--silent", "--fail", "--connect-timeout", "1",
-                             "--max-time", body == nil ? "1" : "10", "--max-filesize", "65536"]
+                             "--max-time", body == nil ? "1" : Self.requestTimeout, "--max-filesize", "65536"]
             if body != nil { arguments += ["-H", "Content-Type: application/json", "--data-binary", "@-"] }
             arguments.append("http://localhost" + path)
             request.arguments = arguments

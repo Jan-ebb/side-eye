@@ -41,9 +41,14 @@ if [[ "${SIDE_EYE_UNIVERSAL:-0}" == 1 ]]; then architectures=(arm64 x86_64); fi
 
 built=()
 for architecture in "${architectures[@]}"; do
-  # Metal runs the model on Apple silicon's GPU. llama.cpp's own Intel builds leave it off as well.
+  # Metal runs the model on Apple silicon's GPU. llama.cpp's own Intel builds leave it off as well;
+  # every Intel Mac that runs macOS 14 has AVX2, FMA, F16C and BMI2.
   metal=ON
-  if [[ "$architecture" == x86_64 ]]; then metal=OFF; fi
+  cpu_flags=()
+  if [[ "$architecture" == x86_64 ]]; then
+    metal=OFF
+    cpu_flags=(-DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON)
+  fi
   build="$cache/build-$architecture"
   # Static libraries, no OpenMP and no OpenSSL: Side Eye talks to the server over a Unix socket, and
   # the result must run on a Mac that has none of Homebrew's libraries. The web UI is left out, which
@@ -56,6 +61,7 @@ for architecture in "${architectures[@]}"; do
     -DBUILD_SHARED_LIBS=OFF \
     -DGGML_NATIVE=OFF \
     -DGGML_OPENMP=OFF \
+    ${cpu_flags[@]+"${cpu_flags[@]}"} \
     -DGGML_METAL="$metal" \
     -DGGML_METAL_EMBED_LIBRARY="$metal" \
     -DLLAMA_OPENSSL=OFF \
