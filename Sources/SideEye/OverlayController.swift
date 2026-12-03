@@ -26,6 +26,11 @@ private final class OverlayPanel: NSPanel {
         hasShadow = true
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, handleKey?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, handleKey?(event) == true { return }
         if handleMouse?(event) == true { return }

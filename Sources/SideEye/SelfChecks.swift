@@ -708,6 +708,13 @@ enum SelfChecks {
             NSApp.sendAction(item.action!, to: item.target, from: item)
         }
         precondition(chosen == ["settings", "welcome", "quit"])
+
+        let bar = AppDelegate.mainMenu(target: nil, settings: #selector(NSWindow.orderFront(_:)),
+                                       quit: #selector(NSApplication.terminate(_:)))
+        let keys = bar.items.compactMap(\.submenu).flatMap(\.items)
+            .filter { !$0.isSeparatorItem }.map(\.keyEquivalent)
+        precondition(keys == [",", "q", "z", "z", "x", "c", "v", "a", "w"],
+                     "The hidden main menu should carry the standard app, edit and close shortcuts")
     }
 
     private static func checkFirstLaunch() {

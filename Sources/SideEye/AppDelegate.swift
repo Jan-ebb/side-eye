@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = SessionStore(defaults: fixtureMode ? nil : .standard)
     private let defaults = UserDefaults.standard
     private lazy var preferences = PreferencesModel(store: store, defaults: fixtureMode ? nil : .standard)
-    private var preferencesWindow: SettingsWindow?
+    private var preferencesWindow: NSWindow?
     private var welcomeWindow: NSWindow?
     private var overlay: OverlayController?
     private var scanner: SessionScanner?
@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let darkPreview = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_APPEARANCE"] == "dark"
             NSApp.appearance = NSAppearance(named: darkPreview ? .darkAqua : .aqua)
         }
+        NSApp.mainMenu = Self.mainMenu(target: self, settings: #selector(showSettings), quit: #selector(quit))
 
         if CommandLine.arguments.contains("--settings-check") {
             loadSettingsFixture()
@@ -149,14 +150,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showSettings() {
         overlay?.close()
         preferences.refreshSystemState()
-        let window: SettingsWindow
+        let window: NSWindow
         if let preferencesWindow {
             window = preferencesWindow
         } else {
             let size = PreferencesView.windowSize
-            window = SettingsWindow(contentRect: NSRect(origin: .zero, size: size),
-                                    styleMask: [.titled, .closable, .resizable],
-                                    backing: .buffered, defer: false)
+            window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .resizable],
+                              backing: .buffered, defer: false)
             window.title = "Side Eye Settings"
             window.contentMinSize = NSSize(width: 470, height: 410)
             window.isReleasedWhenClosed = false
@@ -370,23 +371,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeAlert(_ title: String, _ message: String) -> NSAlert {
         overlay?.close()
-        NSApp.activate()
+        takeFront()
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         return alert
     }
-}
 
+    /// An accessory app shows no menu bar at the top of the screen, yet AppKit still routes ⌘V, ⌘A, ⌘W
+    /// and ⌘Q in windows and alerts through `NSApp.mainMenu`.
+    static func mainMenu(target: AnyObject?, settings: Selector, quit: Selector) -> NSMenu {
+        let bar = NSMenu()
 
-@MainActor
-private final class SettingsWindow: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "w" {
-            performClose(nil)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Side Eye")
+        let settingsItem = NSMenuItem(title: "Settings…", action: settings, keyEquivalent: ",")
+        settingsItem.target = target
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit Side Eye", action: quit, keyEquivalent: "q")
+        quitItem.target = target
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+        bar.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redo)
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = editMenu
+        bar.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowItem.submenu = windowMenu
+        bar.addItem(windowItem)
+
+        return bar
     }
 }
