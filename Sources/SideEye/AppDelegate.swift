@@ -38,8 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfChecks.diagnoseLiveSources()
             return
         }
-        let darkPreview = fixtureMode && ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_APPEARANCE"] == "dark"
-        NSApp.appearance = NSAppearance(named: darkPreview ? .darkAqua : .aqua)
+        if fixtureMode {
+            let darkPreview = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_APPEARANCE"] == "dark"
+            NSApp.appearance = NSAppearance(named: darkPreview ? .darkAqua : .aqua)
+        }
 
         if CommandLine.arguments.contains("--settings-check") {
             loadSettingsFixture()
