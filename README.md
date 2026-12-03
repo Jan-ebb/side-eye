@@ -45,7 +45,7 @@ Side Eye has no Dock icon. It lives in the menu bar and as a small pill on the r
 - Hover the pill, or press ⌃⌥Space from any app, to open the sidebar.
 - To quit, click the three dots in the sidebar and choose **Quit Side Eye**. The menu bar icon has it too.
 - Side Eye opens at login from its first launch, so it is back after a restart. Untick **Open Side Eye at login** in the welcome window, or turn off **Open at login** in Settings, to stop that.
-- Side Eye needs no permissions to start. Opening a Claude Code chat that runs in a terminal asks for Automation access once, so Side Eye can switch to the right tab.
+- Side Eye needs no permissions to start. Opening a Claude Code chat that runs in a terminal asks for Automation access so Side Eye can switch to the right tab; macOS may ask again after an update because releases are signed ad-hoc.
 - [Summaries](#summaries) are optional. The welcome window and **Settings → General** offer to download the model for them, Qwen3.5-2B, 1.1 GB, once.
 - If the Inbox is empty, it says why: no supported app was found, or none has a chat yet.
 - **Settings → Apps** shows how many chats the last scan found for each app.

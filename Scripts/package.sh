@@ -40,6 +40,11 @@ done
 # The installer goes inside: it is what Side Eye runs when someone presses Update.
 /usr/bin/install -m 644 "$project/install.sh" "$app/Contents/Resources/install.sh"
 
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$licenses"
+/usr/bin/install -m 644 "$project/ModelLicenses/Qwen-LICENSE.txt" "$licenses/Qwen.txt"
+/usr/bin/install -m 644 "$project/ModelLicenses/SideEyeSummary.md" "$licenses/SideEyeSummary.md"
+
 if [[ -n "${SIDE_EYE_SUMMARY_MODEL:-}" ]]; then
   models="$app/Contents/Resources/Models"
   mkdir -p "$models"
@@ -52,9 +57,9 @@ if [[ -n "${SIDE_EYE_SUMMARY_MODEL:-}" ]]; then
 fi
 
 if [[ -n "${SIDE_EYE_LLAMA_SERVER:-}" ]]; then
-  mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Licenses"
+  mkdir -p "$app/Contents/Helpers"
   /usr/bin/install -m 755 "$SIDE_EYE_LLAMA_SERVER" "$app/Contents/Helpers/llama-server"
-  /usr/bin/install -m 644 "$project/ModelLicenses/llama.cpp-LICENSE.txt" "$app/Contents/Resources/Licenses/llama.cpp.txt"
+  /usr/bin/install -m 644 "$project/ModelLicenses/llama.cpp-LICENSE.txt" "$licenses/llama.cpp.txt"
 fi
 
 cat > "$app/Contents/Info.plist" <<PLIST

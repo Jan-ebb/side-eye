@@ -109,12 +109,13 @@ enum UpdateCheck {
 enum UpdateInstaller {
     static var script: URL? { Bundle.main.url(forResource: "install", withExtension: "sh") }
 
-    /// The new copy goes where this one is. A copy that macOS runs from a temporary folder, or whose
-    /// folder can't be written to, leaves the choice to the installer.
+    /// The new copy goes where this one is. A copy in /Applications keeps /Applications as its target
+    /// even when that folder cannot be written, so an update fails cleanly instead of leaving a second
+    /// copy in ~/Applications.
     static func installFolder(forBundleAt path: String, isWritable: (String) -> Bool) -> String? {
         guard PreferencesModel.canOpenAtLogin(from: path) else { return nil }
         let folder = (path as NSString).deletingLastPathComponent
-        return isWritable(folder) ? folder : nil
+        return isWritable(folder) || folder == "/Applications" ? folder : nil
     }
 
     /// What the installer is told: the version the note offered and where to put it. It gets none of

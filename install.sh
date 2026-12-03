@@ -38,6 +38,11 @@ version="${tag#v}"
 zip="SideEye-$version.zip"
 base="${SIDE_EYE_DOWNLOAD_BASE:-$repository/releases/download/$tag}"
 
+destination="${SIDE_EYE_INSTALL_DIR:-/Applications}"
+if [[ -z "${SIDE_EYE_INSTALL_DIR:-}" && ! -w "$destination" ]]; then destination="$HOME/Applications"; fi
+mkdir -p "$destination" 2> /dev/null || stop "Couldn't create ${destination}."
+if [[ ! -w "$destination" ]]; then stop "Couldn't write to ${destination}."; fi
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -55,24 +60,25 @@ fi
 /usr/bin/ditto -x -k "$work/$zip" "$work/unpacked"
 if [[ ! -d "$work/unpacked/$app" ]]; then stop "The download didn't contain $app."; fi
 
-destination="${SIDE_EYE_INSTALL_DIR:-/Applications}"
-if [[ -z "${SIDE_EYE_INSTALL_DIR:-}" && ! -w "$destination" ]]; then destination="$HOME/Applications"; fi
-mkdir -p "$destination"
-
 # A running copy is asked to quit, so the new one can take its place. So is the program inside it
 # that writes summaries, which would otherwise keep running from the copy that is about to go.
 # pgrep and pkill leave out the processes they descend from unless told otherwise with -a, and when
 # Side Eye runs this script itself, the copy to quit is exactly that.
+uid="$(id -u)"
 was_running=0
-if pgrep -a -x SideEye > /dev/null; then
+if pgrep -a -u "$uid" -x SideEye > /dev/null; then
   was_running=1
-  pkill -a -x SideEye || true
+  pkill -a -u "$uid" -x SideEye || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    pgrep -a -x SideEye > /dev/null || break
+    pgrep -a -u "$uid" -x SideEye > /dev/null || break
     sleep 0.3
   done
+  if pgrep -a -u "$uid" -x SideEye > /dev/null; then
+    pkill -9 -a -u "$uid" -x SideEye 2> /dev/null || true
+    sleep 0.2
+  fi
 fi
-for pid in $(pgrep -f "$app/Contents/Helpers/llama-server" || true); do
+for pid in $(pgrep -u "$uid" -f "$app/Contents/Helpers/llama-server" || true); do
   if [[ "$pid" != "$$" ]]; then kill "$pid" 2> /dev/null || true; fi
 done
 

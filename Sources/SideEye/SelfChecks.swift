@@ -447,11 +447,12 @@ enum SelfChecks {
 
         let writable: (String) -> Bool = { $0 == "/Applications" }
         precondition(UpdateInstaller.installFolder(forBundleAt: "/Applications/Side Eye.app", isWritable: writable) == "/Applications"
+                     && UpdateInstaller.installFolder(forBundleAt: "/Applications/Side Eye.app", isWritable: { _ in false }) == "/Applications"
                      && UpdateInstaller.installFolder(forBundleAt: "/Volumes/Read Only/Side Eye.app", isWritable: writable) == nil
                      && UpdateInstaller.installFolder(forBundleAt: "/private/var/folders/x/AppTranslocation/y/d/Side Eye.app",
                                                       isWritable: { _ in true }) == nil
                      && UpdateInstaller.installFolder(forBundleAt: "/tmp/.build/debug/SideEye", isWritable: { _ in true }) == nil,
-                     "The update goes where this copy is, if it is an installed copy in a folder that can be written")
+                     "The update goes where this copy is, and never duplicates a /Applications copy elsewhere")
         let environment = UpdateInstaller.environment(version: version("0.19.0"), bundlePath: "/Applications/Side Eye.app",
                                                       home: "/Users/sample", isWritable: writable)
         precondition(environment == ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/Users/sample",
