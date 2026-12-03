@@ -1154,6 +1154,15 @@ enum SelfChecks {
         precondition(store.paletteEntries.first?.key == nil, "Chats in the palette carry no row number; digits type there")
         store.deleteInPalette()
         precondition(store.palette?.query == "billin", "Delete should remove one character")
+        store.typeInPalette("g cleanup")
+        store.deleteWordInPalette()
+        precondition(store.palette?.query == "billing ", "⌥⌫ should remove the last word in the palette")
+        store.clearPaletteQuery()
+        precondition(store.palette?.query == "", "⌘⌫ should clear the palette query")
+        precondition(OverlayController.sanitizedQueryText("fix\n#42") == "fix #42"
+                     && SessionStore.droppingLastWord(from: "pr-128") == "pr-"
+                     && SessionStore.droppingLastWord(from: "pr-") == "pr",
+                     "Paste sanitation and word deletion should handle lines and punctuation")
         store.closePalette()
 
         store.openPalette(choosingLater: true)

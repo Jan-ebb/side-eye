@@ -81,6 +81,20 @@ extension SessionStore {
         palette = state
     }
 
+    func deleteWordInPalette() {
+        guard var state = palette, !state.query.isEmpty else { return }
+        state.query = Self.droppingLastWord(from: state.query)
+        state.index = 0
+        palette = state
+    }
+
+    func clearPaletteQuery() {
+        guard var state = palette, !state.query.isEmpty else { return }
+        state.query = ""
+        state.index = 0
+        palette = state
+    }
+
     func movePaletteSelection(by step: Int) {
         guard var state = palette else { return }
         let count = paletteEntries.count

@@ -166,6 +166,7 @@ final class OverlayController {
     /// a key typed while the sidebar holds it.
     var followsPointer = true
     var pointerModifiers: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+    var pasteboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
     private var sendingTestKey = false
     var onUndo: (() -> Void)?
     var onShowSettings: (() -> Void)?
@@ -710,6 +711,17 @@ final class OverlayController {
         press("/", code: 44)
         press("g", code: 5)
         precondition(store.query == "g" && store.shownRows.contains { $0.session.source == .grok })
+        press("#", code: 20, flags: .option)
+        precondition(store.query == "g#", "Option-typed characters such as # on UK keyboards should type in search")
+        let originalPasteboard = pasteboardText
+        pasteboardText = { "  billing\nreport  " }
+        press("\u{7f}", code: 51, flags: .command)
+        precondition(store.query.isEmpty, "⌘⌫ should clear the search query")
+        press("v", code: 9, flags: .command)
+        precondition(store.query == "billing report", "⌘V should paste into search as a single line")
+        press("\u{7f}", code: 51, flags: .option)
+        precondition(store.query == "billing ", "⌥⌫ should delete the last word in search")
+        pasteboardText = originalPasteboard
         press("\u{1b}", code: 53)
         precondition(store.query.isEmpty && isShowing)
         press("\u{f701}", code: 125)
@@ -1378,19 +1390,38 @@ final class OverlayController {
         }
     }
 
+    static let queryCharacters = CharacterSet.alphanumerics
+        .union(.punctuationCharacters).union(.symbols).union(.whitespaces)
+
+    static func sanitizedQueryText(_ text: String) -> String {
+        let singleLine = text.components(separatedBy: .newlines).joined(separator: " ")
+        return String(singleLine.unicodeScalars.filter { queryCharacters.contains($0) })
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
         // During the scripted checks only their own keys count; anything typed for real is dropped.
         if !followsPointer && !sendingTestKey { return true }
         guard isShowing, sidebar.acceptsKeyboard else { return false }
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         if store.palette != nil {
+            if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "q" { return false }
             handlePaletteKey(event, flags: flags)
             return true
         }
         if flags == [.command] {
+            if store.isSearching, event.keyCode == 51 || event.keyCode == 117 {
+                store.setQuery("")
+                return true
+            }
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "k":
                 openPalette()
+                return true
+            case "v" where store.isSearching:
+                if let raw = pasteboardText() {
+                    let pasted = Self.sanitizedQueryText(raw).trimmingCharacters(in: .whitespaces)
+                    if !pasted.isEmpty { store.setQuery(store.query + pasted) }
+                }
                 return true
             case "z":
                 onUndo?()
@@ -1416,7 +1447,17 @@ final class OverlayController {
             store.selectGroup(forward: event.keyCode == 125)
             return true
         }
-        guard flags.subtracting(.shift).isEmpty else { return false }
+        if store.isSearching, flags == [.option], event.keyCode == 51 || event.keyCode == 117 {
+            store.setQuery(SessionStore.droppingLastWord(from: store.query))
+            return true
+        }
+        if store.isSearching {
+            guard flags.subtracting([.shift, .option]).isEmpty else { return true }
+        } else if flags.contains(.option) {
+            guard flags.subtracting([.shift, .option]).isEmpty, event.characters == "/" else { return false }
+        } else {
+            guard flags.subtracting(.shift).isEmpty else { return false }
+        }
         if !store.keyboardMode { store.keyboardMode = true }
         keyboardSelectionLocation = NSEvent.mouseLocation
         if event.keyCode == 125 || event.keyCode == 126 {
@@ -1451,7 +1492,7 @@ final class OverlayController {
                 store.setFilter(filters[(current + step + filters.count) % filters.count])
             }
         case 123, 124:
-            return false
+            return store.isSearching
         case 36, 76:
             if let session = rows.first(where: { $0.id == store.selectedID })?.session { onOpen?(session) }
         case 51, 117:
@@ -1461,8 +1502,7 @@ final class OverlayController {
             else if let target = store.removeTarget(allowSelection: true) { onHide?(target) }
         default:
             guard let key = event.characters, !key.isEmpty,
-                  key.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.punctuationCharacters)
-                      .union(.symbols).union(.whitespaces).contains($0) }) else { return false }
+                  key.unicodeScalars.allSatisfy({ Self.queryCharacters.contains($0) }) else { return store.isSearching }
             if !store.isSearching {
                 switch key.lowercased() {
                 case "/":
@@ -1522,8 +1562,26 @@ final class OverlayController {
     }
 
     private func handlePaletteKey(_ event: NSEvent, flags: NSEvent.ModifierFlags) {
-        if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "k" {
-            closePalette()
+        if flags == [.command] {
+            if event.keyCode == 51 || event.keyCode == 117 {
+                store.clearPaletteQuery()
+                position()
+                return
+            }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "k":
+                closePalette()
+            case "v":
+                if let raw = pasteboardText() {
+                    let pasted = Self.sanitizedQueryText(raw).trimmingCharacters(in: .whitespaces)
+                    if !pasted.isEmpty {
+                        store.typeInPalette(pasted)
+                        position()
+                    }
+                }
+            default:
+                break
+            }
             return
         }
         if flags == [.control], let key = event.charactersIgnoringModifiers?.lowercased(), key == "n" || key == "p" {
@@ -1538,12 +1596,12 @@ final class OverlayController {
         case 36, 76:
             if let entry = store.selectedPaletteEntry { runPaletteEntry(entry) }
         case 51, 117:
-            store.deleteInPalette()
+            if flags == [.option] { store.deleteWordInPalette() }
+            else if flags.subtracting(.shift).isEmpty { store.deleteInPalette() }
             position()
         default:
-            guard flags.subtracting(.shift).isEmpty, let text = event.characters, !text.isEmpty,
-                  text.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.punctuationCharacters)
-                      .union(.symbols).union(.whitespaces).contains($0) }) else { return }
+            guard flags.subtracting([.shift, .option]).isEmpty, let text = event.characters, !text.isEmpty,
+                  text.unicodeScalars.allSatisfy({ Self.queryCharacters.contains($0) }) else { return }
             store.typeInPalette(text)
             position()
         }

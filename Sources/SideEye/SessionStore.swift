@@ -436,6 +436,19 @@ final class SessionStore: ObservableObject {
         if changed { onRowsChanged?() }
     }
 
+    static func droppingLastWord(from text: String) -> String {
+        var trimmed = Substring(text)
+        while trimmed.last?.isWhitespace == true { trimmed = trimmed.dropLast() }
+        guard !trimmed.isEmpty else { return "" }
+        if let boundary = trimmed.lastIndex(where: { !$0.isLetter && !$0.isNumber }) {
+            if boundary == trimmed.index(before: trimmed.endIndex) {
+                return String(trimmed.dropLast())
+            }
+            return String(trimmed[...boundary])
+        }
+        return ""
+    }
+
     var workingCount: Int { activeRows.lazy.filter { $0.session.status == .working }.count }
 
     private struct Receipt: Codable, Equatable {
