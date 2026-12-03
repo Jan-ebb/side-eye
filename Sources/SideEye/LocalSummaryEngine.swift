@@ -413,6 +413,7 @@ actor LocalSummaryEngine {
             let request = Process()
             let output = Pipe()
             let input = Pipe()
+            _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             request.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
             var arguments = ["-q", "--unix-socket", socket.path, "--noproxy", "*", "--proto", "=http",
                              "--max-redirs", "0", "--silent", "--fail", "--connect-timeout", "1",

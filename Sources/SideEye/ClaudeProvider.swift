@@ -374,9 +374,16 @@ final class ClaudeProvider: @unchecked Sendable {
     }
 
     private static func terminalDevice(_ process: proc_bsdinfo) -> String? {
-        guard process.e_tdev != UInt32.max,
-              let device = devname(Int32(bitPattern: process.e_tdev), mode_t(S_IFCHR)) else { return nil }
-        return "/dev/" + String(cString: device)
+        guard process.e_tdev != UInt32.max else { return nil }
+        var buffer = [CChar](repeating: 0, count: 64)
+        let name = buffer.withUnsafeMutableBufferPointer { slice -> String? in
+            guard let base = slice.baseAddress,
+                  devname_r(Int32(bitPattern: process.e_tdev), mode_t(S_IFCHR), base, Int32(slice.count)) != nil
+            else { return nil }
+            let raw = String(cString: base)
+            return raw.isEmpty || raw == "??" ? nil : raw
+        }
+        return name.map { "/dev/" + $0 }
     }
 
     private static func claudeExecutable(in home: URL) -> URL? {

@@ -1,4 +1,8 @@
 import AppKit
+import Darwin
+
+// Subprocess pipes and local sockets can close early; fail the write instead of terminating the app.
+signal(SIGPIPE, SIG_IGN)
 
 MainActor.assumeIsolated {
     let application = NSApplication.shared
