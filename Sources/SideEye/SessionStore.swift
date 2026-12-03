@@ -85,7 +85,9 @@ final class SessionStore: ObservableObject {
     private static let briefingPreferenceKey = "sidebarUsesBriefing"
     private static let pinnedPreferenceKey = "pinnedSessionIDs"
     static let maxPins = 30
+    static let maxArchived = 500
     private static let staleAge: TimeInterval = 8 * 60 * 60
+    private static let historyRetention: TimeInterval = 90 * 24 * 60 * 60
     @Published private(set) var rows: [SessionRow] = []
     @Published private var laterRows: [SessionRow] = []
     @Published private var archiveRows: [SessionRow] = []
@@ -520,11 +522,15 @@ final class SessionStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(History.self, from: data) {
             history = decoded
         }
-        let expiry = Date().addingTimeInterval(-90 * 24 * 60 * 60)
+        let now = Date()
+        let expiry = now.addingTimeInterval(-Self.historyRetention)
         history.seen = history.seen.filter { $0.value.seenAt >= expiry }
-        history.completions = history.completions?.filter { $0.value >= expiry }
+        let recentCompletions = history.completions?.filter { $0.value >= expiry }
+        history.completions = recentCompletions?.isEmpty == false ? recentCompletions : nil
+        trimArchive(now: now)
+        pruneRecoveredSnapshots(in: [:], now: now)
         hiddenCount = history.dismissed.count
-        if history.savedSessions != nil || history.favorites != nil { rebuild() }
+        if history.savedSessions != nil || history.favorites != nil { rebuild(now: now) }
     }
 
     func ingest(_ sessions: [Session], now: Date = Date()) {
@@ -596,7 +602,8 @@ final class SessionStore: ObservableObject {
                 saveSession(SavedSession(snapshot: Self.snapshot(of: session), deferredAt: nil), id: id)
             }
         }
-        pruneRecoveredSnapshots(in: combined)
+        trimArchive(now: now)
+        pruneRecoveredSnapshots(in: combined, now: now)
         latest = combined
         if isLoading { isLoading = false }
         rebuild(now: now)
@@ -788,6 +795,8 @@ final class SessionStore: ObservableObject {
             if session.status == .working { midRun.insert(session.id) } else { midRun.remove(session.id) }
         }
         history.archivedWhileWorking = midRun.isEmpty ? nil : midRun
+        trimArchive(now: now)
+        pruneRecoveredSnapshots(in: latest, now: now)
         lastChange = .archive(current.map(\.id))
         rebuild()
         selectRow(afterRemoving: index)
@@ -816,6 +825,8 @@ final class SessionStore: ObservableObject {
             history.archivedWhileWorking?.remove(session.id)
         }
         if history.archivedWhileWorking?.isEmpty == true { history.archivedWhileWorking = nil }
+        trimArchive(now: now)
+        pruneRecoveredSnapshots(in: latest, now: now)
         lastChange = .archive(read.map(\.id))
         rebuild()
         selectRow(afterRemoving: index)
@@ -827,6 +838,7 @@ final class SessionStore: ObservableObject {
     func restoreArchived(_ session: Session) -> Bool {
         guard history.dismissed.removeValue(forKey: session.id) != nil else { return false }
         let index = shownRows.firstIndex { $0.id == session.id }
+        trimArchive(now: Date())
         forgetArchive(of: session.id)
         pruneRecoveredSnapshots(in: latest)
         rebuild()
@@ -927,10 +939,38 @@ final class SessionStore: ObservableObject {
                 completedAt: session.completedAt, isAutomationRun: session.isAutomationRun)
     }
 
-    private func pruneRecoveredSnapshots(in current: [String: Session]) {
+    private func trimArchive(now: Date) {
+        let expiry = now.addingTimeInterval(-Self.historyRetention)
+        var kept = history.dismissed.filter { $0.value >= expiry }
+        if kept.count > Self.maxArchived {
+            let newest = kept.sorted { lhs, rhs in
+                lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key
+            }.prefix(Self.maxArchived)
+            kept = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+        }
+        history.dismissed = kept
+        if let midRun = history.archivedWhileWorking {
+            let active = midRun.filter { kept[$0] != nil }
+            history.archivedWhileWorking = active.isEmpty ? nil : active
+        }
+    }
+
+    private func pruneRecoveredSnapshots(in current: [String: Session], now: Date = Date()) {
         guard let saved = history.savedSessions else { return }
-        let remaining = saved.filter { id, entry in
-            entry.deferredAt != nil || history.dismissed[id] != nil || current[id] == nil
+        let expiry = now.addingTimeInterval(-Self.historyRetention)
+        var remaining = saved.filter { id, entry in
+            entry.deferredAt != nil || history.dismissed[id] != nil
+                || (current[id] == nil && entry.snapshot.updatedAt >= expiry)
+        }
+        let loose = remaining.filter { id, entry in
+            entry.deferredAt == nil && history.dismissed[id] == nil
+        }
+        if loose.count > Self.maxArchived {
+            let drop = loose.sorted { lhs, rhs in
+                let a = lhs.value.snapshot.updatedAt, b = rhs.value.snapshot.updatedAt
+                return a != b ? a > b : lhs.key < rhs.key
+            }.dropFirst(Self.maxArchived)
+            for item in drop { remaining.removeValue(forKey: item.key) }
         }
         history.savedSessions = remaining.isEmpty ? nil : remaining
     }
@@ -946,6 +986,7 @@ final class SessionStore: ObservableObject {
         case .archive(let ids):
             let restored = ids.filter { history.dismissed.removeValue(forKey: $0) != nil }
             guard !restored.isEmpty else { return false }
+            trimArchive(now: Date())
             pruneRecoveredSnapshots(in: latest)
         case .later(let changes):
             for change in changes {
@@ -970,6 +1011,7 @@ final class SessionStore: ObservableObject {
 
     func restoreHidden() {
         history.dismissed.removeAll()
+        history.archivedWhileWorking = nil
         if case .archive = lastChange { lastChange = nil }
         pruneRecoveredSnapshots(in: latest)
         rebuild()

@@ -1561,6 +1561,17 @@ enum SelfChecks {
         precondition(restored.status == .unknown && restored.stateSummary == nil && restored.route == active[0].route)
         precondition(reloaded.restoreArchived(restored) && reloaded.count(for: .later) == 1)
         precondition(reloaded.count(for: .all) == 0 && reloaded.count(for: .archive) == 19)
+
+        let bounded = SessionStore(defaults: nil)
+        let many = (1...(SessionStore.maxArchived + 10)).map { index in
+            sample("cap-\(index)", .codex, "Archived \(index)", .ready, now.addingTimeInterval(Double(index)))
+        }
+        bounded.ingest(many, now: now)
+        bounded.hide(many)
+        precondition(bounded.count(for: .archive) == SessionStore.maxArchived,
+                     "Archive history should stay bounded at \(SessionStore.maxArchived) entries")
+        bounded.ingest([], now: now.addingTimeInterval(95 * 86_400))
+        precondition(bounded.count(for: .archive) == 0, "Archived entries older than 90 days should expire")
     }
 
     static func checkOverlay(_ overlay: OverlayController, store: SessionStore, missing: [Shortcut]) {
