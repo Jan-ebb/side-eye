@@ -1571,8 +1571,8 @@ final class OverlayController {
             case .later: if let target { onLater?(target) }
             case .pin: if let target { togglePin(target) }
             case .read:
-                if let target, let row = store.rows.first(where: { $0.id == target.id }) {
-                    if row.needsReview { store.markRead(target) } else { store.markUnread(target) }
+                if let row = store.paletteTarget {
+                    if row.needsReview { store.markRead(row.session) } else { store.markUnread(row.session) }
                 }
             case .previews: store.setShowsAllSummaries(!store.showsAllSummaries)
             case .showAll: store.setFilter(.all)

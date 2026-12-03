@@ -205,7 +205,9 @@ extension SessionStore {
     private func chatEntries(listingAll: Bool) -> [PaletteEntry] {
         guard listingAll else { return [] }
         // No row numbers here: digits type into the palette, so a number would be a key that does nothing.
-        return rows.map { row in
+        let known = Set(rows.map(\.id))
+        let listed = rows + favoriteRows.filter { !known.contains($0.id) }
+        return listed.map { row in
             // Read and idle chats keep a plain label; only a state that is live or waiting takes its colour.
             let live = row.session.status == .working || row.session.status == .needsInput || row.needsReview
             return PaletteEntry(id: "chat-" + row.id, section: "Chats", title: row.session.title,

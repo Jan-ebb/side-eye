@@ -1099,8 +1099,19 @@ enum SelfChecks {
         store.ingest([olderReply, newerReply, input, fastWorking], now: now.addingTimeInterval(9 * 3_600))
         store.setFilter(.favorites)
         precondition((1...3).compactMap { store.session(in: $0)?.id } == [slowWorking.id, quiet.id, input.id]
-                     && store.session(in: 1)?.route == slowWorking.route,
+                     && store.session(in: 1)?.route == slowWorking.route
+                     && store.session(id: quiet.id)?.route == quiet.route,
                      "Favorites should keep archived chats and chats their app stopped reporting")
+        store.markUnread(quiet)
+        precondition(store.shownRows.first { $0.id == quiet.id }?.needsReview == true,
+                     "Marking an aged-out favorite unread should update Favorites")
+        store.markRead(quiet)
+        precondition(store.shownRows.first { $0.id == quiet.id }?.needsReview == false)
+        store.openPalette()
+        store.typeInPalette(quiet.title)
+        precondition(store.paletteEntries.contains { $0.action == .chat(quiet.id) },
+                     "⌘K should still find a favorite after its app stopped reporting it")
+        store.closePalette()
         store.setFilter(.all)
         precondition(!store.shownRows.contains { $0.id == slowWorking.id }, "Archiving still clears it from the Inbox")
         precondition(store.restoreArchived(slowWorking))

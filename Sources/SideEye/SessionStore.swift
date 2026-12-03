@@ -89,6 +89,7 @@ final class SessionStore: ObservableObject {
     @Published private(set) var rows: [SessionRow] = []
     @Published private var laterRows: [SessionRow] = []
     @Published private var archiveRows: [SessionRow] = []
+    @Published private(set) var favoriteRows: [SessionRow] = []
     @Published private(set) var hiddenCount = 0
     @Published private(set) var isLoading = true
     @Published var keyboardMode = false
@@ -244,18 +245,6 @@ final class SessionStore: ObservableObject {
 
     func isPinned(_ id: String) -> Bool { pinnedIDs.contains(id) }
 
-    /// Favorites in the order they were added, wherever they are in the Inbox: in it, in Later,
-    /// archived, or too old for their app's scan.
-    private var favoriteRows: [SessionRow] {
-        let staleBefore = Date().addingTimeInterval(-Self.staleAge)
-        return pinnedIDs.compactMap { id in
-            if let row = rows.first(where: { $0.id == id }) { return row }
-            guard let session = latest[id] ?? history.favorites?[id],
-                  session.source.isEnabled(in: defaults) else { return nil }
-            return makeRow(session, staleBefore: staleBefore)
-        }
-    }
-
     /// Stars a chat or removes its star. The chat stays where it is in the Inbox and stays in
     /// Favorites until you remove it, even after you archive it. Returns nil when Favorites is full.
     @discardableResult
@@ -272,8 +261,12 @@ final class SessionStore: ObservableObject {
         history.favorites = favorites.isEmpty ? nil : favorites
         persist()
         defaults?.set(pinnedIDs, forKey: Self.pinnedPreferenceKey)
-        syncSelection()
-        onRowsChanged?()
+        let before = favoriteRows
+        rebuild()
+        if favoriteRows == before {
+            syncSelection()
+            onRowsChanged?()
+        }
         return pinnedIDs.contains(session.id)
     }
 
@@ -518,7 +511,7 @@ final class SessionStore: ObservableObject {
         history.seen = history.seen.filter { $0.value.seenAt >= expiry }
         history.completions = history.completions?.filter { $0.value >= expiry }
         hiddenCount = history.dismissed.count
-        if history.savedSessions != nil { rebuild() }
+        if history.savedSessions != nil || history.favorites != nil { rebuild() }
     }
 
     func ingest(_ sessions: [Session], now: Date = Date()) {
@@ -658,7 +651,9 @@ final class SessionStore: ObservableObject {
     }
 
     func session(id: String) -> Session? {
-        rows.first { $0.id == id }?.session ?? archiveRows.first { $0.id == id }?.session
+        rows.first { $0.id == id }?.session
+            ?? archiveRows.first { $0.id == id }?.session
+            ?? favoriteRows.first { $0.id == id }?.session
     }
 
     private func session(in position: Int, among visible: [SessionRow]) -> Session? {
@@ -1020,15 +1015,23 @@ final class SessionStore: ObservableObject {
         }.compactMap { id, _ in
             (latest[id] ?? history.savedSessions?[id]?.snapshot).map { makeRow($0, staleBefore: staleBefore) }
         }
+        let rowsByID = Dictionary(uniqueKeysWithValues: result.map { ($0.id, $0) })
+        let favorites = pinnedIDs.compactMap { id -> SessionRow? in
+            if let row = rowsByID[id] { return row }
+            guard let session = latest[id] ?? history.favorites?[id],
+                  session.source.isEnabled(in: defaults) else { return nil }
+            return makeRow(session, staleBefore: staleBefore)
+        }
         if hiddenCount != history.dismissed.count { hiddenCount = history.dismissed.count }
         let working = result.filter { $0.session.status == .working }
         workingSince = Dictionary(uniqueKeysWithValues: working.map { row in
             (row.id, workingSince[row.id] ?? row.session.updatedAt)
         })
-        if rows != result || laterRows != deferred || archiveRows != archived {
+        if rows != result || laterRows != deferred || archiveRows != archived || favoriteRows != favorites {
             if rows != result { rows = result }
             if laterRows != deferred { laterRows = deferred }
             if archiveRows != archived { archiveRows = archived }
+            if favoriteRows != favorites { favoriteRows = favorites }
             syncSelection()
             onRowsChanged?()
         }
