@@ -1227,6 +1227,18 @@ final class OverlayController {
         store.selectedID = "row-6"
         sendTestKey("e", code: 14)
         precondition(!store.rows.contains { $0.id == "row-6" }, "E should still archive one chat")
+        // A search from the Inbox finds the archived chat too, below the chats that are still active.
+        sendTestKey("/", code: 44)
+        for (letter, code) in [("c", 8), ("h", 4), ("e", 14), ("c", 8), ("k", 40)] as [(String, UInt16)] {
+            sendTestKey(letter, code: code)
+        }
+        precondition(store.query == "check" && store.shownRows.count > 1 && store.shownRows.last?.id == "row-6"
+                     && store.isArchived("row-6") && store.selectedID != "row-6",
+                     "Searching the Inbox should list the archived chat after the active matches")
+        if let previewDirectory = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_DIRECTORY"] {
+            renderPreview(in: URL(fileURLWithPath: previewDirectory).appendingPathComponent("archive-search"))
+        }
+        store.setQuery(nil)
         showArchive()
         store.selectedID = "row-6"
         sendTestKey("e", code: 14, flags: .shift)

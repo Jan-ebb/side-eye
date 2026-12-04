@@ -172,10 +172,12 @@ final class SessionStore: ObservableObject {
                     if first != second { return first.rawValue < second.rawValue }
                     return order(within: first)(a.row, b.row)
                 }.map(\.row)
+                // Archived chats come after every chat that is still active.
+                visible += archivedMatches(terms: terms)
             } else if filter == .later {
                 // Soonest back first; chats with no time come last, most recently saved first.
-                let timed = visible.compactMap { row in returnDate(for: row.id).map { (row, $0) } }
-                    .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.id < $1.0.id }.map(\.0)
+                let dated: [(SessionRow, Date)] = visible.compactMap { row in returnDate(for: row.id).map { (row, $0) } }
+                let timed = dated.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.id < $1.0.id }.map(\.0)
                 visible = timed + visible.filter { returnDate(for: $0.id) == nil }
             } else if filter != .archive, filter != .favorites, let nextAction = visible.indices.lazy
                 // Favorites keep the order you added them in, so their numbers never change.
@@ -283,21 +285,50 @@ final class SessionStore: ObservableObject {
         case .later: scoped = laterRows
         case .archive: scoped = archiveRows
         }
+        return matching(scoped)
+    }
+
+    /// The rows the search finds among the given ones: every word typed has to be in a row's title,
+    /// app, place, status or summary.
+    private func matching(_ scoped: [SessionRow], archived: Bool = false) -> [SessionRow] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         if terms.isEmpty { return scoped }
         return scoped.filter { row in
             let text = [row.session.title, row.session.source.name, row.session.detail, row.statusLabel,
-                        row.needsReview ? "Unread" : "", row.isStale ? "Stale" : "", row.session.stateSummary ?? ""]
+                        row.needsReview ? "Unread" : "", row.isStale ? "Stale" : "", row.session.stateSummary ?? "",
+                        archived ? "Archived" : ""]
                 .joined(separator: " ")
             return terms.allSatisfy { text.localizedStandardContains(String($0)) }
         }
+    }
+
+    /// Whether a chat is in the Archive.
+    func isArchived(_ id: String) -> Bool { history.dismissed[id] != nil }
+
+    /// Every archived chat, the one archived last first.
+    var archivedRows: [SessionRow] { archiveRows }
+
+    /// A search from the Inbox looks through the Archive too, so that "search" means every chat Side
+    /// Eye knows. Only once something is typed: an empty search still lists the Inbox alone. Other
+    /// tabs search their own list.
+    private var archivedMatches: [SessionRow] {
+        guard isSearching, filter == .all, !query.allSatisfy(\.isWhitespace) else { return [] }
+        return matching(archiveRows, archived: true)
+    }
+
+    /// Those chats in the order a search lists them: best match first, then the one archived last.
+    private func archivedMatches(terms: [String]) -> [SessionRow] {
+        let scored: [(score: Int, offset: Int, row: SessionRow)] = archivedMatches.enumerated().map { item in
+            (score: Self.matchScore(item.element.session.title, terms: terms), offset: item.offset, row: item.element)
+        }
+        return scored.sorted { a, b in a.score != b.score ? a.score < b.score : a.offset < b.offset }.map(\.row)
     }
 
     /// The chat to act on next: a new input request, then an unread reply, then a pending request.
     /// It is selected when the sidebar opens, wherever it sits in the list.
     var nextActionID: String? {
         guard filter != .later, filter != .archive else { return nil }
-        return shownRows.enumerated().filter { Self.needsAction($0.element) }.min { lhs, rhs in
+        return shownRows.enumerated().filter { Self.needsAction($0.element) && !isArchived($0.element.id) }.min { lhs, rhs in
             let first = Self.actionPriority(lhs.element)
             let second = Self.actionPriority(rhs.element)
             return first != second ? first < second : lhs.offset < rhs.offset
@@ -778,7 +809,8 @@ final class SessionStore: ObservableObject {
 
     func removeTarget(allowSelection: Bool) -> Session? {
         if allowSelection {
-            guard filter != .archive else { return nil }
+            // Archiving, Later and the star are for chats that are not archived, wherever they are listed.
+            guard filter != .archive, let selectedID, !isArchived(selectedID) else { return nil }
             return shownRows.first { $0.id == selectedID }?.session
         }
         return rows.first { $0.id == history.lastOpened }?.session

@@ -491,6 +491,11 @@ struct SidebarView: View {
     private var colors: OverlayColors { OverlayColors(dark: scheme == .dark) }
     private var jumping: Bool { store.numberEntry != nil }
     private var browsingArchive: Bool { store.filter == .archive }
+    /// Whether a listed row is an archived chat: any row of the Archive, and in a search from the
+    /// Inbox the archived chats it found. Such a row can be opened or restored, nothing else.
+    private func inArchive(_ row: SessionRow) -> Bool {
+        browsingArchive || (store.isSearching && store.filter == .all && store.isArchived(row.id))
+    }
     private var showsToolbar: Bool { !jumping && !store.isSearching }
 
     var body: some View {
@@ -866,14 +871,16 @@ struct SidebarView: View {
         let hasActions = !browsingArchive && !jumping && !store.isSearching && store.selectedID == row.id
         // Status shows once per view, always in words: the Inbox has its group bands; flat lists
         // (Favorites, Later and search results) write it on the row, since an icon alone needs a legend.
-        let stateLabel = store.groupsRows || browsingArchive ? nil : row.shortState
+        let archived = !browsingArchive && inArchive(row)
+        let stateLabel = store.groupsRows || browsingArchive ? nil : archived ? "Archived" : row.shortState
         // In Later, a chat with a return time shows it beside an alarm. One saved without a time keeps
         // its usual timestamp, so no row is left without one.
         let returnLabel = store.filter == .later
             ? store.returnDate(for: row.id).map { Self.returnLabel($0, now: now) } : nil
         return SidebarRow(row: row, position: position, isNext: isNext, preview: preview, stateLabel: stateLabel,
+                          archived: archived,
                           returnLabel: returnLabel, isFavorite: store.isPinned(row.id),
-                          canFavorite: canFavorite && !jumping,
+                          canFavorite: canFavorite && !jumping && !archived,
                           toggleFavorite: { togglePin(row.session) },
                           jumping: jumping, searching: store.isSearching,
                           keyboardSelected: keyboardSelected, selected: keyboardSelected || pointerSelected || marked,
@@ -999,7 +1006,7 @@ struct SidebarView: View {
     @ViewBuilder
     private func rowMenu(_ row: SessionRow, isMain: Bool) -> some View {
         Button("Open", systemImage: "arrow.up.forward") { open(row.session) }
-        if browsingArchive {
+        if inArchive(row) {
             Button("Restore", systemImage: "arrow.uturn.backward") { restoreArchived(row.session) }
         } else {
             Button(row.needsReview ? "Mark as read" : "Mark as unread",
@@ -1372,6 +1379,8 @@ private struct SidebarRow: View {
     let isNext: Bool
     let preview: RowPreview?
     let stateLabel: String?
+    /// An archived chat that a search from the Inbox found. Its label says so, in the list's quiet colour.
+    var archived = false
     /// In Later, for a chat with a return time: when it comes back.
     let returnLabel: String?
     let isFavorite: Bool
@@ -1429,7 +1438,7 @@ private struct SidebarRow: View {
                     if let stateLabel {
                         Text(stateLabel)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(row.visualState.tint(colors))
+                            .foregroundStyle(archived ? colors.secondary : row.visualState.tint(colors))
                             .lineLimit(1)
                             .fixedSize()
                             .accessibilityHidden(true)
@@ -1501,7 +1510,7 @@ private struct SidebarRow: View {
                keyboardSelected && !jumping ? (row.needsReview ? "⌘U Mark as read" : "⌘U Mark as unread") : nil]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityLabel(session.title)
-        .accessibilityValue([session.source.name, isMain ? "Main agent" : nil, row.stateTitle,
+        .accessibilityValue([session.source.name, isMain ? "Main agent" : nil, archived ? "Archived" : nil, row.stateTitle,
                              isNext ? "Next to act on" : nil, row.needsReview ? "Unread" : nil,
                              row.timestampDescription, session.stateSummary,
                              jumping || searching ? "Row \(position)" : "Shortcut \(numberShortcut)"]

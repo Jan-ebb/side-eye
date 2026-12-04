@@ -98,7 +98,7 @@ Chats in Later stay out of the pill’s count and out of nudges. A chat leaves L
 
 ### Archive
 
-Press E to archive the selected chat, and Z to undo. To browse archived chats, choose **Show Archive** from the Side Eye menu bar icon or **Go to Archive** in ⌘K, and press R there to restore one.
+Press E to archive the selected chat, and Z to undo. To browse archived chats, choose **Show Archive** from the Side Eye menu bar icon or **Go to Archive** in ⌘K, and press R there to restore one. A search from the Inbox and ⌘K find archived chats too: they come after every chat that is still active, are marked **Archived**, and can be opened, or restored from the right-click menu.
 
 An archived chat comes back by itself, unread, when its agent finishes a new turn, starts one or asks for input, so long-lived chats such as Cursor projects never hide new work. A chat you archive while its agent is still working comes back when that run ends.
 
@@ -119,7 +119,7 @@ Single keys act on the list while the sidebar is open. Letters are commands, so 
 | 0 | Jump to any numbered row. Type the number, then press Return. |
 | ⌥↑ / ⌥↓ | Jump to the previous or next group. |
 | Tab / ⇧Tab | Switch between Inbox, Favorites and Later. |
-| / | Search the current list. Results are one flat list, best match first, and Return opens the top one. |
+| / | Search the current list. Results are one flat list, best match first, and Return opens the top one. From the Inbox, a search also finds archived chats, listed after the active ones. |
 | ⌘K | Open the command palette. Type a chat’s name to switch to it, or a command to run it. Each command shows its key. |
 | D | Show or hide previews. |
 | E, or Delete | Archive the selected chat. Favorites keeps its chats, so archive from the Inbox or Later. |

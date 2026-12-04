@@ -108,6 +108,7 @@ enum SelfChecks {
         checkLater(now: now)
         checkLaterReturns(now: now)
         checkArchive(now: now)
+        checkSearchFindsArchive(now: now)
         checkArchiveReturns(now: now)
         checkGrouping(now: now)
         checkPalette(now: now)
@@ -1701,6 +1702,53 @@ enum SelfChecks {
         store.ingest([finished, asking, done], now: later.addingTimeInterval(660))
         precondition(store.count(for: .archive) == 0 && store.rows.count == 3,
                      "An agent asking for input should bring its chat back")
+    }
+
+    /// A search from the Inbox looks through the Archive too. Archived chats come after every chat that
+    /// is still active, say that they are archived, and can only be opened or restored.
+    private static func checkSearchFindsArchive(now: Date) {
+        let store = SessionStore(defaults: nil)
+        let live = sample("live", .codex, "Harbor signup notes", .ready, now, completedAt: now)
+        let idle = sample("idle", .cursor, "Tide table import", .idle, now)
+        let old = sample("old", .claude, "Signup form copy", .ready, now.addingTimeInterval(-600),
+                         completedAt: now.addingTimeInterval(-600))
+        let older = sample("older", .codex, "Signup email draft", .idle, now.addingTimeInterval(-900))
+        store.ingest([live, idle, old, older], now: now)
+        store.hide(older)
+        store.hide(old)
+        precondition(store.isArchived(old.id) && store.isArchived(older.id) && !store.isArchived(live.id))
+
+        store.setQuery("")
+        precondition(Set(store.shownRows.map(\.id)) == [live.id, idle.id],
+                     "A search with nothing typed yet lists the Inbox alone")
+        store.setQuery("signup")
+        precondition(store.shownRows.map(\.id) == [live.id, old.id, older.id],
+                     "Archived chats follow every active match, however well their titles match")
+        precondition(store.selectedID == live.id, "Return opens the best active match")
+        store.selectedID = old.id
+        precondition(store.removeTarget(allowSelection: true) == nil && store.nextActionID != old.id,
+                     "An archived chat found by a search is not archived, saved for later or starred from there")
+        store.setQuery("archived")
+        precondition(store.shownRows.map(\.id) == [old.id, older.id], "Typing “archived” lists what a search finds there")
+
+        store.setFilter(.later)
+        store.setQuery("signup")
+        precondition(store.shownRows.isEmpty, "Other tabs search their own list")
+        store.setFilter(.all)
+        precondition(store.shownRows.map(\.id) == [live.id, old.id, older.id])
+        guard let found = store.session(id: old.id) else { preconditionFailure("Missing archived chat") }
+        precondition(store.restoreArchived(found) && !store.isArchived(old.id))
+        precondition(store.shownRows.map(\.id) == [old.id, live.id, older.id],
+                     "A restored chat takes its place among the active matches")
+
+        store.setQuery(nil)
+        precondition(!store.shownRows.contains { $0.id == older.id }, "Outside a search the Inbox lists no archived chat")
+        store.openPalette()
+        store.typeInPalette("signup")
+        precondition(store.paletteEntries.map(\.action) == [.chat(old.id), .chat(live.id), .chat(older.id)],
+                     "The palette finds archived chats too, after the active ones")
+        precondition(store.paletteEntries.last?.state == "Archived" && store.paletteEntries.first?.state != "Archived")
+        store.closePalette()
     }
 
     private static func checkArchive(now: Date) {
