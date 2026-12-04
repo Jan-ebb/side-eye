@@ -155,6 +155,7 @@ final class OverlayController {
     var onHideMarked: (([Session]) -> Void)?
     var onLaterMarked: (([Session]) -> Void)?
     var onShowWelcome: (() -> Void)?
+    var onCheckForUpdates: (() -> Void)?
     var onQuit: (() -> Void)?
     /// Puts a menu on screen. The on-screen checks replace it, since a real menu waits for a choice.
     var presentMenu: (NSMenu, NSPoint) -> Void = { menu, place in menu.popUp(positioning: nil, at: place, in: nil) }
@@ -700,7 +701,7 @@ final class OverlayController {
         host.rootView.showMenu()
         try? await Task.sleep(for: .milliseconds(60))
         presentMenu = originalPresent
-        precondition(offered == ["Settings", "Welcome to Side Eye", "", "Quit Side Eye"],
+        precondition(offered == ["Settings", "Check for Updates", "Welcome to Side Eye", "", "Quit Side Eye"],
                      "The three dots should open a menu that ends in Quit")
     }
 
@@ -1687,11 +1688,12 @@ final class OverlayController {
 
     /// The three dots: what there is beyond the list. Quit is here because Side Eye has no Dock icon, and
     /// its menu bar icon can sit hidden behind a notch or a menu bar manager.
-    static func moreMenu(settings: @escaping () -> Void, welcome: @escaping () -> Void,
-                         quit: @escaping () -> Void) -> NSMenu {
+    static func moreMenu(settings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
+                         welcome: @escaping () -> Void, quit: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(ClosureMenuItem("Settings", run: settings))
+        menu.addItem(ClosureMenuItem("Check for Updates", run: checkForUpdates))
         menu.addItem(ClosureMenuItem("Welcome to Side Eye", run: welcome))
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Quit Side Eye", run: quit))
@@ -1700,6 +1702,7 @@ final class OverlayController {
 
     private func showMoreMenu() {
         let menu = Self.moreMenu(settings: { [weak self] in self?.onShowSettings?() },
+                                 checkForUpdates: { [weak self] in self?.onCheckForUpdates?() },
                                  welcome: { [weak self] in self?.onShowWelcome?() },
                                  quit: { [weak self] in self?.onQuit?() })
         // Under the pointer when a click opened it, else under the button at the sidebar's top right.

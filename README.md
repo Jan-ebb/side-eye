@@ -36,7 +36,8 @@ Once a day Side Eye asks GitHub which release is the newest. When there is a new
 
 - **What Update does.** It runs the copy of the install script that came inside the app. The script downloads that release, checks it against its published SHA-256, puts it in place of the copy you are running and reopens Side Eye. If it can’t, the copy you have stays and reopens.
 - **What the check sends.** One request for an address on github.com. It carries no chat text, no settings and no identifier. The first check comes a day after Side Eye first runs.
-- **Turning it off.** Switch off **Check for updates** under **Settings → General** and Side Eye never asks. Running the install command again updates it by hand.
+- **Checking now.** Choose **Check for Updates** from the three dots in the sidebar or from the menu bar icon. Side Eye asks at once and says what it found.
+- **Turning it off.** Switch off **Check for updates** under **Settings → General** and Side Eye never asks by itself. Running the install command again updates it by hand.
 
 ## First run
 

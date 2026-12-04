@@ -573,6 +573,35 @@ enum SelfChecks {
         settle { settings.update != nil }
         precondition(answers.asked == asked + 1 && settings.update?.version == version("0.20.0"))
 
+        // Check for Updates asks at once, whatever the daily clock says, and says what it found.
+        func checkNow(_ model: PreferencesModel) -> UpdateCheckResult {
+            var result: UpdateCheckResult?
+            Task { @MainActor in result = await model.checkForUpdatesNow(now: now.addingTimeInterval(9 * day)) }
+            settle { result != nil }
+            guard let result else { preconditionFailure("Check for Updates never answered") }
+            return result
+        }
+        let before = answers.asked
+        answers.newest = version("0.21.0")
+        precondition(checkNow(settings) == .available(version("0.21.0")) && answers.asked == before + 1
+                     && settings.update == UpdateOffer(version: version("0.21.0")),
+                     "Check for Updates should find a newer release without waiting a day")
+        store.hideUpdateNote()
+        precondition(store.note == nil)
+        settings.updateChecksEnabled = false
+        precondition(settings.update == nil)
+        precondition(checkNow(settings) == .available(version("0.21.0")) && store.note == .update(UpdateOffer(version: version("0.21.0"))),
+                     "Asked for by hand, the offer shows with the daily check off and its note put away")
+        answers.newest = version("0.18.6")
+        precondition(checkNow(settings) == .newest(version("0.18.6")) && settings.update == nil && store.note == nil,
+                     "With nothing newer, the offer goes and the answer names this version")
+        answers.newest = nil
+        precondition(checkNow(settings) == .unreachable)
+        precondition(UpdateCheckResult.available(version("0.21.0")).message == "Side Eye 0.21.0 is available"
+                     && UpdateCheckResult.newest(version("0.21.0")).message == "Side Eye 0.21.0 is the newest version")
+        settings.updateChecksEnabled = true
+        settle()
+
         // A development build has no version, so it asks nothing.
         let bare = PreferencesModel(store: SessionStore(defaults: nil), defaults: defaults)
         bare.currentVersion = nil
@@ -580,6 +609,10 @@ enum SelfChecks {
         bare.startUpdateChecks(now: now.addingTimeInterval(30 * day))
         settle()
         precondition(bare.update == nil)
+        var bareResult: UpdateCheckResult?
+        Task { @MainActor in bareResult = await bare.checkForUpdatesNow() }
+        settle { bareResult != nil }
+        precondition(bareResult == .unversioned, "A build without a version says so and asks nothing")
     }
 
     /// ⇧↑ and ⇧↓ mark a run of chats, a Shift-click does the same with the mouse, and Archive and Later
@@ -721,15 +754,16 @@ enum SelfChecks {
     /// The three dots lead to Settings, the welcome window and Quit.
     private static func checkMoreMenu() {
         var chosen: [String] = []
-        let menu = OverlayController.moreMenu(settings: { chosen.append("settings") }, welcome: { chosen.append("welcome") },
-                                              quit: { chosen.append("quit") })
-        precondition(menu.items.map(\.title) == ["Settings", "Welcome to Side Eye", "", "Quit Side Eye"]
-                     && menu.items[2].isSeparatorItem, "Quit has to be reachable from the sidebar")
+        let menu = OverlayController.moreMenu(settings: { chosen.append("settings") },
+                                              checkForUpdates: { chosen.append("updates") },
+                                              welcome: { chosen.append("welcome") }, quit: { chosen.append("quit") })
+        precondition(menu.items.map(\.title) == ["Settings", "Check for Updates", "Welcome to Side Eye", "", "Quit Side Eye"]
+                     && menu.items[3].isSeparatorItem, "Quit has to be reachable from the sidebar")
         for item in menu.items where !item.isSeparatorItem {
             precondition(item.isEnabled && item.action != nil)
             NSApp.sendAction(item.action!, to: item.target, from: item)
         }
-        precondition(chosen == ["settings", "welcome", "quit"])
+        precondition(chosen == ["settings", "updates", "welcome", "quit"])
 
         let bar = AppDelegate.mainMenu(target: nil, settings: #selector(NSWindow.orderFront(_:)),
                                        quit: #selector(NSApplication.terminate(_:)))

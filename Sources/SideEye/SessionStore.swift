@@ -413,6 +413,13 @@ final class SessionStore: ObservableObject {
         defaults?.set(hiddenUpdate, forKey: "updateNoteHiddenVersion")
     }
 
+    /// Brings a hidden offer back, after someone asked for updates themselves.
+    func showUpdateNote() {
+        guard hiddenUpdate != nil else { return }
+        hiddenUpdate = nil
+        defaults?.removeObject(forKey: "updateNoteHiddenVersion")
+    }
+
     func setShowsAllSummaries(_ value: Bool) {
         guard value != showsAllSummaries else { return }
         showsAllSummaries = value

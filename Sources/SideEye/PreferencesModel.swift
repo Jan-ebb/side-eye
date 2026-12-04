@@ -210,6 +210,22 @@ final class PreferencesModel: ObservableObject {
         offerUpdate(newest: newest)
     }
 
+    /// Asks now, because someone chose Check for Updates. Unlike the daily check it runs with the switch
+    /// off, and it brings back an offer whose note was put away: the person asked to be told.
+    func checkForUpdatesNow(now: Date = Date()) async -> UpdateCheckResult {
+        guard let currentVersion else { return .unversioned }
+        guard let newest = await newestRelease() else { return .unreachable }
+        defaults?.set(now, forKey: Self.lastUpdateCheckKey)
+        defaults?.set(newest.description, forKey: Self.newestVersionKey)
+        guard newest > currentVersion else {
+            if update?.phase != .installing { update = nil }
+            return .newest(currentVersion)
+        }
+        if update?.phase != .installing, update?.version != newest { update = UpdateOffer(version: newest) }
+        store.showUpdateNote()
+        return .available(newest)
+    }
+
     private func offerUpdate(newest: AppVersion?) {
         guard update?.phase != .installing else { return }
         guard updateChecksEnabled, let newest, let currentVersion, newest > currentVersion else {

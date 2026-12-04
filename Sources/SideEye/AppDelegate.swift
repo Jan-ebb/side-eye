@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onHideMarked = { [weak self] in self?.hide($0) }
         overlay.onLaterMarked = { [weak self] in self?.toggleLater($0) }
         overlay.onShowWelcome = { [weak self] in self?.showWelcome() }
+        overlay.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
         overlay.onQuit = { NSApp.terminate(nil) }
         overlay.onRestoreArchived = { [weak self] in self?.restoreArchived($0) }
         overlay.onArchiveRead = { [weak self] in self?.archiveRead() }
@@ -133,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("Show Archive", #selector(showArchive), ""),
             ("Add chat link…", #selector(addSessionLink), ""),
             ("Settings", #selector(showSettings), ","),
+            ("Check for Updates", #selector(checkForUpdates), ""),
             ("Welcome to Side Eye", #selector(showWelcome), ""),
         ]
         for (title, action, key) in entries {
@@ -317,6 +319,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let count = store.archiveRead()
         overlay?.report(count == 0 ? "No read chats to archive"
                                    : "Archived \(count) read \(count == 1 ? "chat" : "chats")", undoable: count > 0)
+    }
+
+    /// Check for Updates, from either menu: asks GitHub now and says what it found. A newer release also
+    /// shows as the note at the top of the sidebar, with its Update button.
+    @objc private func checkForUpdates() {
+        overlay?.report("Checking for updates…")
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await preferences.checkForUpdatesNow()
+            overlay?.report(result.message)
+        }
     }
 
     @objc private func showSessions() { overlay?.show(keyboard: true) }

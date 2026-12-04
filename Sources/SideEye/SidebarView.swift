@@ -740,8 +740,8 @@ struct SidebarView: View {
 
     /// The three dots open a menu, and Quit is in it: Side Eye has no Dock icon to quit from.
     private var moreButton: some View {
-        headerButton("More", icon: "ellipsis", help: "Settings, Welcome and Quit", action: showMenu)
-            .accessibilityHint("Opens a menu with Settings, Welcome to Side Eye and Quit Side Eye")
+        headerButton("More", icon: "ellipsis", help: "Settings, updates, Welcome and Quit", action: showMenu)
+            .accessibilityHint("Opens a menu with Settings, Check for Updates, Welcome to Side Eye and Quit Side Eye")
     }
 
     private func headerButton(_ title: String, icon: String, help: String? = nil,

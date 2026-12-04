@@ -65,6 +65,24 @@ struct UpdateOffer: Equatable {
     }
 }
 
+/// What asking for a newer release right now came to, and the sentence that says so.
+enum UpdateCheckResult: Equatable {
+    case available(AppVersion)
+    case newest(AppVersion)
+    case unreachable
+    /// A development build is a bare program with no version to compare.
+    case unversioned
+
+    var message: String {
+        switch self {
+        case .available(let version): "Side Eye \(version) is available"
+        case .newest(let version): "Side Eye \(version) is the newest version"
+        case .unreachable: "Couldn’t reach GitHub to check for updates"
+        case .unversioned: "This copy of Side Eye has no version to check"
+        }
+    }
+}
+
 /// The one question Side Eye asks the network without being told to: which release is the newest. The
 /// request names no chat, no setting and no person, and is asked at most once a day.
 enum UpdateCheck {
