@@ -34,6 +34,13 @@ final class SessionScanner: @unchecked Sendable {
         queue.async { [weak self] in self?.scan() }
     }
 
+    /// The sidebar opened or closed. While it is open every chat's summary is kept current; opening it
+    /// scans at once, so the list and its summaries are fresh by the time it has drawn.
+    func setWatching(_ watching: Bool) {
+        summaries.setWatching(watching)
+        if watching { refresh() }
+    }
+
     func shutdown() async {
         timer?.cancel()
         await summaries.shutdown()

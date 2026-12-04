@@ -2,6 +2,16 @@ import Darwin
 import Foundation
 import NaturalLanguage
 
+/// What asking the model for a sentence came to.
+enum SummaryAnswer: Equatable, Sendable {
+    case sentence(String)
+    /// The model answered, and nothing it wrote can be shown. It answers the same evidence the same way
+    /// every time, so asking again changes nothing.
+    case nothing
+    /// The model could not be asked: it is missing, would not start, or did not answer in time.
+    case unavailable
+}
+
 /// A warm, app-owned model worker. Conversation data travels over a private Unix socket.
 actor LocalSummaryEngine {
     private static let maximumSummaryLength = 135
@@ -23,19 +33,29 @@ actor LocalSummaryEngine {
     private var idleTask: Task<Void, Never>?
     private var activeRequests = 0
     private var unavailableUntil = Date.distantPast
+    /// How many times in a row the model could not answer.
+    private var failures = 0
+
+    /// How long the model is left alone after it failed this many times in a row. A Mac too slow for
+    /// it, or too short of memory, fails every time, and each try costs seconds of every core. One
+    /// failure is bad luck; after the second it is asked again in five minutes, then ten, up to two hours.
+    nonisolated static func pause(afterFailures failures: Int) -> TimeInterval {
+        guard failures >= 2 else { return 0 }
+        return min(300 * pow(2, Double(min(failures - 2, 8))), 7200)
+    }
 
     /// Whether the program that runs the model is on this Mac.
     nonisolated static var hasServer: Bool { FileManager.default.isExecutableFile(atPath: serverURL.path) }
 
     nonisolated static var isInstalled: Bool { SummaryModel.pinned.installed != nil && hasServer }
 
-    func summarize(status: SessionStatus, title: String, evidence: SessionEvidence) async -> String? {
+    func summarize(status: SessionStatus, title: String, evidence: SessionEvidence) async -> SummaryAnswer {
         // Both are looked up on every call: the model can arrive, or be removed, while Side Eye runs.
         let serverURL = Self.serverURL
         guard !Task.isCancelled, Date() >= unavailableUntil,
               let modelURL = SummaryModel.pinned.installed,
-              FileManager.default.isExecutableFile(atPath: serverURL.path),
-              let input = Self.input(status: status, title: title, evidence: evidence) else { return nil }
+              FileManager.default.isExecutableFile(atPath: serverURL.path) else { return .unavailable }
+        guard let input = Self.input(status: status, title: title, evidence: evidence) else { return .nothing }
 
         idleTask?.cancel()
         let worker: Worker
@@ -43,7 +63,7 @@ actor LocalSummaryEngine {
             worker = try workerSlot.worker(modelURL: modelURL, serverURL: serverURL)
         } catch {
             unavailableUntil = Date().addingTimeInterval(30)
-            return nil
+            return .unavailable
         }
 
         activeRequests += 1
@@ -52,13 +72,20 @@ actor LocalSummaryEngine {
             scheduleIdleExit()
         }
 
-        let response = await Self.complete(input, status: status, using: worker)
+        let answer = await Self.complete(input, status: status, using: worker)
         if !worker.isRunning {
             workerSlot.stop(ifCurrent: worker)
             unavailableUntil = Date().addingTimeInterval(10)
         }
-        guard !Task.isCancelled else { return nil }
-        return response
+        guard !Task.isCancelled else { return .unavailable }
+        if answer == .unavailable {
+            failures += 1
+            let pause = Self.pause(afterFailures: failures)
+            if pause > 0 { unavailableUntil = max(unavailableUntil, Date().addingTimeInterval(pause)) }
+        } else {
+            failures = 0
+        }
+        return answer
     }
 
     func shutdown() async {
@@ -194,24 +221,33 @@ actor LocalSummaryEngine {
         let choices: [Choice]
     }
 
-    private static func complete(_ input: Input, status: SessionStatus, using worker: Worker) async -> String? {
+    private static func complete(_ input: Input, status: SessionStatus, using worker: Worker) async -> SummaryAnswer {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                guard worker.waitUntilReady() else { continuation.resume(returning: nil); return }
+                guard worker.waitUntilReady() else { continuation.resume(returning: .unavailable); return }
+                // Whether a request got no answer at all. Only then is the same evidence worth asking
+                // about again.
+                var dropped = false
                 if let completedResult = input.completedResult, let pending = input.pendingClause {
                     let budget = maximumSummaryLength - pending.count
                     let compact = "Summarize the reported result or blocker in one plain sentence of at most \(budget) characters. Use only facts in the quoted JSON evidence."
-                    if let outcome = response(to: completedResult, instructions: compact, using: worker)
+                    if let outcome = response(to: completedResult, instructions: compact, using: worker, dropped: &dropped)
                         .flatMap({ oneSentence($0, status: .ready, title: input.title, limit: budget) }) {
                         let stem = outcome.trimmingCharacters(in: CharacterSet(charactersIn: ".!? "))
-                        continuation.resume(returning: stem + pending)
+                        continuation.resume(returning: .sentence(stem + pending))
                         return
                     }
+                    // A request that got no answer is not followed by another: each one that times out
+                    // costs its whole time limit on every core.
+                    if dropped { continuation.resume(returning: .unavailable); return }
                 }
                 var longCandidate: String?
                 for shorter in [false, true] {
                     let prompt = instructions(for: status, hasPendingAction: input.hasPendingAction, shorter: shorter)
-                    guard let raw = response(to: input.json, instructions: prompt, using: worker) else { continue }
+                    guard let raw = response(to: input.json, instructions: prompt, using: worker, dropped: &dropped) else {
+                        if dropped { continuation.resume(returning: .unavailable); return }
+                        continue
+                    }
                     if let result = oneSentence(raw, status: status, title: input.title) {
                         if let pending = input.pendingClause, input.completedResult != nil {
                             let lower = result.lowercased()
@@ -219,11 +255,11 @@ actor LocalSummaryEngine {
                             let combined = result.trimmingCharacters(in: CharacterSet(charactersIn: ".!? ")) + pending
                             if combined.count <= maximumSummaryLength, !lower.contains(action),
                                !lower.contains("still "), !lower.contains("pending"), !lower.contains(", then ") {
-                                continuation.resume(returning: combined)
+                                continuation.resume(returning: .sentence(combined))
                                 return
                             }
                         }
-                        continuation.resume(returning: result)
+                        continuation.resume(returning: .sentence(result))
                         return
                     }
                     if let sentence = oneSentence(raw, status: status, title: input.title, limit: 210),
@@ -236,17 +272,20 @@ actor LocalSummaryEngine {
                     Shorten the quoted draft to one factual status sentence of at most 100 characters.
                     Keep the outcome and any remaining action. Omit secondary details. Add no facts.
                     """
-                    let shortened = response(to: draft, instructions: compact, using: worker)
+                    let shortened = response(to: draft, instructions: compact, using: worker, dropped: &dropped)
                         .flatMap { oneSentence($0, status: status, title: input.title) }
-                    continuation.resume(returning: shortened ?? longCandidate)
+                    continuation.resume(returning: .sentence(shortened ?? longCandidate))
                     return
                 }
-                continuation.resume(returning: nil)
+                continuation.resume(returning: dropped ? .unavailable : .nothing)
             }
         }
     }
 
-    private static func response(to input: String, instructions: String, using worker: Worker) -> String? {
+    /// The model's text, or nil when it gave none that is complete. `dropped` is set when the request
+    /// itself failed, as opposed to an answer that ran too long.
+    private static func response(to input: String, instructions: String, using worker: Worker,
+                                 dropped: inout Bool) -> String? {
         let payload = Request(messages: [
             .init(role: "system", content: instructions),
             .init(role: "user", content: input),
@@ -254,8 +293,11 @@ actor LocalSummaryEngine {
         guard let body = try? JSONEncoder().encode(payload),
               let data = worker.curl(path: "/v1/chat/completions", body: body),
               let answer = try? JSONDecoder().decode(Response.self, from: data),
-              let choice = answer.choices.first, choice.finish_reason == "stop" else { return nil }
-        return choice.message.content
+              let choice = answer.choices.first else {
+            dropped = true
+            return nil
+        }
+        return choice.finish_reason == "stop" ? choice.message.content : nil
     }
 
     /// Words that say nothing about the work itself. A small model with little to go on strings these

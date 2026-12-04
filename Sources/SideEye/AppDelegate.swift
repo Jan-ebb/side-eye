@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onLaterMarked = { [weak self] in self?.toggleLater($0) }
         overlay.onShowWelcome = { [weak self] in self?.showWelcome() }
         overlay.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
+        overlay.onWatching = { [weak self] in self?.scanner?.setWatching($0) }
         overlay.onQuit = { NSApp.terminate(nil) }
         overlay.onRestoreArchived = { [weak self] in self?.restoreArchived($0) }
         overlay.onArchiveRead = { [weak self] in self?.archiveRead() }

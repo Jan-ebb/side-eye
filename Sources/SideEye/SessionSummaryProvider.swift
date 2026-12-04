@@ -20,12 +20,15 @@ final class SessionSummaryProvider: @unchecked Sendable {
         var text: String?
         let evidenceHash: Int
         let generated: Bool
+        /// Whether the model has had its say on this evidence, with a sentence or with nothing usable.
+        let settled: Bool
+        /// How many looks in a row found the same evidence and nothing new to show.
+        var quietLooks = 0
         var refreshAfter: Date
     }
 
     private let defaults: UserDefaults
-    private let reader = SessionEvidenceReader(home: FileManager.default.homeDirectoryForCurrentUser,
-                                               codexHome: CodexProvider.defaultHome)
+    private let reader: SessionEvidenceReader
     private let engine = LocalSummaryEngine()
     private let lock = NSLock()
     private var activeKeys = Set<Key>()
@@ -34,14 +37,50 @@ final class SessionSummaryProvider: @unchecked Sendable {
     private var inFlight: Key?
     private var workerRunning = false
     private var stopped = false
+    private var watching = false
     private var updateHandler: (@Sendable () -> Void)?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard,
+         reader: SessionEvidenceReader = SessionEvidenceReader(home: FileManager.default.homeDirectoryForCurrentUser,
+                                                               codexHome: CodexProvider.defaultHome)) {
         self.defaults = defaults
+        self.reader = reader
     }
 
     func observeUpdates(_ handler: @escaping @Sendable () -> Void) {
         lock.withLock { updateHandler = handler }
+    }
+
+    /// Whether someone is looking at the list. A chat that is still working changes every few seconds,
+    /// and writing a new sentence for each change kept the model busy, and in memory, for as long as any
+    /// agent ran. Nobody reads those sentences while the sidebar is closed.
+    func setWatching(_ value: Bool) {
+        lock.withLock { watching = value }
+    }
+
+    /// A chat that has finished or is waiting gets its sentence at once: a nudge shows it, and it is what
+    /// the list leads with. A chat that is working or idle gets one when it turns up, so the list has
+    /// something to show the moment it opens, and a newer one only while the list is open.
+    static func summarizesNow(_ status: SessionStatus, watching: Bool, hasSentence: Bool) -> Bool {
+        watching || status == .ready || status == .needsInput || !hasSentence
+    }
+
+    /// Whether the model is asked. The same evidence gets the same answer, so it is asked about once.
+    /// Asking again each time kept the model running, and in memory, for as long as one chat had an
+    /// answer that could not be shown.
+    static func asksModel(sameEvidence: Bool, settled: Bool, mayReadTranscript: Bool) -> Bool {
+        !(sameEvidence && (settled || !mayReadTranscript))
+    }
+
+    /// How long until a chat is looked at again. A chat that is working changes all the time, and how
+    /// often it gets a new sentence follows how long the model took over the last one, so that writing
+    /// them takes about a twentieth of the time on any Mac: every 12 seconds where the model answers in
+    /// half a second, every minute where it needs three. Any other chat is looked at less and less often
+    /// while nothing about it changes: a new message makes it a new entry, which starts over.
+    static func refreshDelay(_ status: SessionStatus, quietLooks: Int, modelSeconds: TimeInterval = 0) -> TimeInterval {
+        let first: TimeInterval = status == .working || status == .needsInput ? 12 : 30
+        guard status != .working else { return min(max(first, modelSeconds * 20), 120) }
+        return min(first * pow(2, Double(min(max(quietLooks, 0), 8))), 480)
     }
 
     private var transcriptEnabled: Bool {
@@ -63,9 +102,11 @@ final class SessionSummaryProvider: @unchecked Sendable {
                 return Work(key: key, session: session)
             }
             activeKeys = Set(work.map(\.key))
+            carryWorkingSentences(to: work)
             cache = cache.filter { activeKeys.contains($0.key) }
             pending = stopped ? [] : work.filter {
-                $0.key != inFlight && (cache[$0.key]?.refreshAfter ?? .distantPast) <= now
+                Self.summarizesNow($0.session.status, watching: watching, hasSentence: cache[$0.key] != nil)
+                    && $0.key != inFlight && (cache[$0.key]?.refreshAfter ?? .distantPast) <= now
             }.sorted {
                 let lhs = Self.priority($0.session.status)
                 let rhs = Self.priority($1.session.status)
@@ -82,6 +123,24 @@ final class SessionSummaryProvider: @unchecked Sendable {
             Task.detached(priority: .utility) { [weak self] in await self?.run() }
         }
         return annotated
+    }
+
+    /// Each new message gives a working chat a new entry. Its sentence moves to that entry, to be shown
+    /// until a newer one is written, instead of the line going blank with every message. It is due for a
+    /// new look at once, which it gets when the list is open.
+    private func carryWorkingSentences(to work: [Work]) {
+        let fresh = work.filter { $0.key.status == .working && cache[$0.key] == nil }
+        guard !fresh.isEmpty else { return }
+        var earlier: [String: Cached] = [:]
+        for (key, value) in cache where key.status == .working && !activeKeys.contains(key) {
+            earlier[key.id + (key.includeTranscript ? ":transcript" : "")] = value
+        }
+        for item in fresh {
+            guard var value = earlier[item.key.id + (item.key.includeTranscript ? ":transcript" : "")] else { continue }
+            value.quietLooks = 0
+            value.refreshAfter = .distantPast
+            cache[item.key] = value
+        }
     }
 
     func cachedSummaries(for sessions: [Session]) -> [Session] {
@@ -142,11 +201,15 @@ final class SessionSummaryProvider: @unchecked Sendable {
         let evidence = reader.read(work.session, includeTranscript: mayReadTranscript)
         let fingerprint = Self.fingerprint(of: evidence)
         let previous = lock.withLock { cache[work.key] }
-        let retry: TimeInterval = work.session.status == .working || work.session.status == .needsInput ? 12 : 30
+        let status = work.session.status
+        let sameEvidence = previous?.evidenceHash == fingerprint
+        let quietLooks = sameEvidence ? (previous?.quietLooks ?? 0) + 1 : 0
+        let quietRefresh = Date().addingTimeInterval(Self.refreshDelay(status, quietLooks: quietLooks))
 
-        if var previous, previous.evidenceHash == fingerprint,
-           previous.generated || !mayReadTranscript {
-            previous.refreshAfter = Date().addingTimeInterval(retry)
+        if var previous, !Self.asksModel(sameEvidence: sameEvidence, settled: previous.settled,
+                                         mayReadTranscript: mayReadTranscript) {
+            previous.quietLooks = quietLooks
+            previous.refreshAfter = quietRefresh
             save(previous, for: work.key)
             return
         }
@@ -156,21 +219,35 @@ final class SessionSummaryProvider: @unchecked Sendable {
         let fallback = Self.fallback(for: work.session, evidence: evidence)
         guard hasEvidence else {
             save(Cached(text: previous?.text ?? fallback, evidenceHash: fingerprint, generated: previous?.generated ?? false,
-                        refreshAfter: Date().addingTimeInterval(retry)), for: work.key)
+                        settled: false, quietLooks: quietLooks, refreshAfter: quietRefresh), for: work.key)
             return
         }
 
         if let fallback, previous?.text == nil {
-            save(Cached(text: fallback, evidenceHash: fingerprint, generated: false,
-                        refreshAfter: Date().addingTimeInterval(retry)), for: work.key)
+            save(Cached(text: fallback, evidenceHash: fingerprint, generated: false, settled: false,
+                        quietLooks: quietLooks, refreshAfter: quietRefresh), for: work.key)
         }
         let active = lock.withLock { activeKeys.contains(work.key) && !stopped }
-        let summary = mayReadTranscript && active
-            ? await engine.summarize(status: work.session.status, title: work.session.title, evidence: evidence)
-            : nil
-        save(Cached(text: summary ?? fallback,
-                    evidenceHash: fingerprint, generated: summary != nil,
-                    refreshAfter: Date().addingTimeInterval(retry)), for: work.key)
+        let asked = Date()
+        let answer = mayReadTranscript && active
+            ? await engine.summarize(status: status, title: work.session.title, evidence: evidence)
+            : .unavailable
+        let next = Date().addingTimeInterval(
+            Self.refreshDelay(status, quietLooks: 0, modelSeconds: Date().timeIntervalSince(asked)))
+        switch answer {
+        case .sentence(let summary):
+            save(Cached(text: summary, evidenceHash: fingerprint, generated: true, settled: true, refreshAfter: next),
+                 for: work.key)
+        case .nothing:
+            save(Cached(text: fallback, evidenceHash: fingerprint, generated: false, settled: true, refreshAfter: next),
+                 for: work.key)
+        case .unavailable:
+            // The model is asked again, but less and less often while it stays out of reach.
+            save(Cached(text: fallback, evidenceHash: fingerprint, generated: false, settled: false,
+                        quietLooks: quietLooks,
+                        refreshAfter: Date().addingTimeInterval(Self.refreshDelay(status, quietLooks: quietLooks))),
+                 for: work.key)
+        }
     }
 
     private func save(_ value: Cached, for key: Key) {

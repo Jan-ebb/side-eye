@@ -156,6 +156,8 @@ final class OverlayController {
     var onLaterMarked: (([Session]) -> Void)?
     var onShowWelcome: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
+    /// The sidebar came on screen or left it.
+    var onWatching: ((Bool) -> Void)?
     var onQuit: (() -> Void)?
     /// Puts a menu on screen. The on-screen checks replace it, since a real menu waits for a choice.
     var presentMenu: (NSMenu, NSPoint) -> Void = { menu, place in menu.popUp(positioning: nil, at: place, in: nil) }
@@ -396,6 +398,7 @@ final class OverlayController {
                 content.rootView.presentation += 1
             }
             expandSidebar(animated: !keyboard)
+            onWatching?(true)
         }
         installClickMonitors()
         sidebar.makeKey()
@@ -426,6 +429,7 @@ final class OverlayController {
         store.clearMarks()
         pointer.move(to: nil)
         sidebar.acceptsKeyboard = false
+        if sidebar.isVisible { onWatching?(false) }
         sidebar.orderOut(nil)
         clearContentReveal()
         if let collapseFrom { collapseSidebar(from: collapseFrom) }

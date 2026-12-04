@@ -775,7 +775,8 @@ enum SelfChecks {
     }
 
     /// What Side Eye does while nobody is looking has to stay close to nothing. The Working mark turns
-    /// without redrawing its window.
+    /// without redrawing its window, and a chat that is still working gets no new summary until the
+    /// sidebar is open.
     private static func checkIdleCost() {
         let mark = SpinnerView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))
         precondition(!mark.isTurning, "A mark in no window has nothing to turn for")
@@ -796,6 +797,79 @@ enum SelfChecks {
         let half = SpinnerView.halfDisc(in: CGRect(x: 0, y: 0, width: 10, height: 10)).boundingBoxOfPath
         precondition(abs(half.minX - 5) < 0.01 && abs(half.maxX - 10) < 0.01 && abs(half.height - 10) < 0.01,
                      "At rest the mark shows the right half of its disc")
+
+        for status in [SessionStatus.ready, .needsInput] {
+            precondition(SessionSummaryProvider.summarizesNow(status, watching: false, hasSentence: true),
+                         "A chat that finished or is waiting gets its summary at once, for its nudge")
+        }
+        for status in [SessionStatus.working, .idle, .unknown] {
+            precondition(!SessionSummaryProvider.summarizesNow(status, watching: false, hasSentence: true)
+                         && SessionSummaryProvider.summarizesNow(status, watching: true, hasSentence: true),
+                         "A chat that is working gets a new summary only while the sidebar is open")
+            precondition(SessionSummaryProvider.summarizesNow(status, watching: false, hasSentence: false),
+                         "A chat that turns up gets one summary, so an opening sidebar has it to show")
+        }
+
+        checkWorkingSentenceCarries()
+
+        precondition(SessionSummaryProvider.asksModel(sameEvidence: false, settled: true, mayReadTranscript: true)
+                     && SessionSummaryProvider.asksModel(sameEvidence: true, settled: false, mayReadTranscript: true),
+                     "New evidence, or a model that could not be reached, is worth asking about")
+        precondition(!SessionSummaryProvider.asksModel(sameEvidence: true, settled: true, mayReadTranscript: true)
+                     && !SessionSummaryProvider.asksModel(sameEvidence: true, settled: false, mayReadTranscript: false),
+                     "The model is asked about the same evidence once, even when it had nothing to show")
+        precondition(SessionSummaryProvider.refreshDelay(.working, quietLooks: 0) == 12
+                     && SessionSummaryProvider.refreshDelay(.working, quietLooks: 9) == 12,
+                     "A working chat keeps being read while the sidebar is open")
+        precondition(SessionSummaryProvider.refreshDelay(.ready, quietLooks: 0) == 30
+                     && SessionSummaryProvider.refreshDelay(.ready, quietLooks: 2) == 120
+                     && SessionSummaryProvider.refreshDelay(.ready, quietLooks: 40) == 480
+                     && SessionSummaryProvider.refreshDelay(.needsInput, quietLooks: 1) == 24,
+                     "A chat where nothing changes is looked at less and less often")
+        precondition(SessionSummaryProvider.refreshDelay(.working, quietLooks: 0, modelSeconds: 0.4) == 12
+                     && SessionSummaryProvider.refreshDelay(.working, quietLooks: 0, modelSeconds: 3) == 60
+                     && SessionSummaryProvider.refreshDelay(.working, quietLooks: 0, modelSeconds: 30) == 120
+                     && SessionSummaryProvider.refreshDelay(.ready, quietLooks: 0, modelSeconds: 30) == 30,
+                     "A slow model writes a working chat's sentence less often, and no other chat's later")
+        precondition(LocalSummaryEngine.pause(afterFailures: 0) == 0 && LocalSummaryEngine.pause(afterFailures: 1) == 0
+                     && LocalSummaryEngine.pause(afterFailures: 2) == 300
+                     && LocalSummaryEngine.pause(afterFailures: 4) == 1200
+                     && LocalSummaryEngine.pause(afterFailures: 30) == 7200,
+                     "A model that keeps failing is left alone for longer each time, up to two hours")
+    }
+
+    /// With the sidebar closed, a working chat is given one line when it turns up and keeps it through
+    /// later messages. The line does not follow the chat into its next state.
+    private static func checkWorkingSentenceCarries() {
+        let suite = "side-eye.summary-check.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing test preferences") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("side-eye-summary-check-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let provider = SessionSummaryProvider(defaults: defaults,
+                                              reader: SessionEvidenceReader(home: home, codexHome: home))
+        let now = Date()
+        let first = sample("carry", .codex, "Harbor signup copy", .working, now, activityID: "1")
+        precondition(provider.annotate([first]).first?.stateSummary == nil)
+        let deadline = Date().addingTimeInterval(5)
+        while provider.cachedSummaries(for: [first]).first?.stateSummary == nil, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        let line = provider.cachedSummaries(for: [first]).first?.stateSummary
+        precondition(line?.contains("Harbor signup copy") == true, "A chat that turns up working gets a line with the sidebar closed")
+
+        let next = sample("carry", .codex, "Harbor pricing page", .working, now, activityID: "2")
+        precondition(provider.annotate([next]).first?.stateSummary == line,
+                     "A new message keeps the working chat's line instead of blanking it")
+        Thread.sleep(forTimeInterval: 0.2)
+        precondition(provider.cachedSummaries(for: [next]).first?.stateSummary == line,
+                     "With the sidebar closed the line of a working chat is not written again")
+
+        let done = sample("carry", .codex, "Harbor pricing page", .ready, now, activityID: "3")
+        precondition(provider.annotate([done]).first?.stateSummary != line,
+                     "A finished chat does not show the line it had while working")
     }
 
     private static func checkFirstLaunch() {
@@ -1851,6 +1925,8 @@ enum SelfChecks {
         let claude = ClaudeProvider()
         let desktop = DesktopProvider()
         let summaries = SessionSummaryProvider()
+        // The report counts summaries for every chat, as with the sidebar open.
+        summaries.setWatching(true)
         let includesAutomation = UserDefaults.standard.bool(forKey: SessionStore.automationRunsPreferenceKey)
         let queue = DispatchQueue(label: "SideEye.diagnostics", qos: .utility)
         queue.async {
