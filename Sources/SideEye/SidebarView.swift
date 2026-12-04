@@ -233,8 +233,6 @@ struct GroupGlyph: View {
     let colors: OverlayColors
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var turning = false
-
     /// Each status has one color, used by its glyph, its header and its unread dots.
     static func tint(_ group: SessionGroup, _ colors: OverlayColors) -> Color {
         switch group {
@@ -256,13 +254,11 @@ struct GroupGlyph: View {
                 Circle().strokeBorder(lineWidth: 1.5)
                 Circle().frame(width: 4.8, height: 4.8)
             case .working:
-                // A slow turn says the agent is busy; Reduce Motion keeps it still.
+                // A slow turn says the agent is busy; Reduce Motion keeps it still. Core Animation turns
+                // it, so the turn costs nothing per frame and nothing while the window is hidden.
                 Circle().strokeBorder(lineWidth: 1.5)
-                HalfDisc().frame(width: 6.8, height: 6.8)
-                    .rotationEffect(.degrees(turning ? 360 : 0))
-                    .animation(reduceMotion ? nil : .linear(duration: 2.4).repeatForever(autoreverses: false),
-                               value: turning)
-                    .onAppear { if !reduceMotion { turning = true } }
+                SpinningHalfDisc(color: Self.tint(group, colors), turns: !reduceMotion)
+                    .frame(width: 7, height: 7)
             case .quiet:
                 Circle().inset(by: 0.75).stroke(style: StrokeStyle(lineWidth: 1.5, dash: [2.2, 2.2]))
             }
@@ -285,18 +281,6 @@ private struct AllClearGlyph: View {
         .foregroundStyle(colors.secondary)
         .frame(width: OverlayMetrics.sourceIconSize, height: OverlayMetrics.sourceIconSize)
         .accessibilityHidden(true)
-    }
-}
-
-/// The right half of a disc: a chat that is part way through a turn.
-private struct HalfDisc: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        path.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: rect.width / 2,
-                    startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
-        path.closeSubpath()
-        return path
     }
 }
 

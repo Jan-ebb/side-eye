@@ -121,6 +121,7 @@ enum SelfChecks {
         checkMarks(now: now)
         checkPointerTracker(now: now)
         checkMoreMenu()
+        checkIdleCost()
         checkSummaryModelDownload()
         checkFirstLaunch()
 
@@ -771,6 +772,30 @@ enum SelfChecks {
             .filter { !$0.isSeparatorItem }.map(\.keyEquivalent)
         precondition(keys == [",", "q", "z", "z", "x", "c", "v", "a", "w"],
                      "The hidden main menu should carry the standard app, edit and close shortcuts")
+    }
+
+    /// What Side Eye does while nobody is looking has to stay close to nothing. The Working mark turns
+    /// without redrawing its window.
+    private static func checkIdleCost() {
+        let mark = SpinnerView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))
+        precondition(!mark.isTurning, "A mark in no window has nothing to turn for")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.contentView?.addSubview(mark)
+        mark.syncTurn()
+        precondition(mark.isTurning, "In a window the Working mark turns")
+        mark.syncTurn()
+        precondition(mark.isTurning)
+        mark.turns = false
+        mark.syncTurn()
+        precondition(!mark.isTurning, "Reduce Motion keeps the mark still")
+        mark.turns = true
+        mark.syncTurn()
+        mark.removeFromSuperview()
+        precondition(!mark.isTurning, "A mark taken out of its window stops")
+        let half = SpinnerView.halfDisc(in: CGRect(x: 0, y: 0, width: 10, height: 10)).boundingBoxOfPath
+        precondition(abs(half.minX - 5) < 0.01 && abs(half.maxX - 10) < 0.01 && abs(half.height - 10) < 0.01,
+                     "At rest the mark shows the right half of its disc")
     }
 
     private static func checkFirstLaunch() {
@@ -1651,6 +1676,28 @@ enum SelfChecks {
         precondition(full.shownRows.isEmpty, "Search must not find a chat the Archive has dropped")
     }
 
+    /// Processor time this process has used so far, in seconds.
+    private static func processorSeconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+            + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+    }
+
+    /// The share of one core Side Eye uses while nothing happens to it: the quietest of three short
+    /// stretches, so that a pointer passing over the window does not count. A mark that turned by
+    /// redrawing the window on every screen refresh used a fifth of a core here, sidebar open or closed.
+    @MainActor private static func idleShare() async -> Double {
+        var quietest = Double.infinity
+        for _ in 0..<3 {
+            let before = processorSeconds()
+            let start = Date()
+            try? await Task.sleep(for: .milliseconds(600))
+            quietest = min(quietest, (processorSeconds() - before) / Date().timeIntervalSince(start))
+        }
+        return quietest
+    }
+
     static func checkOverlay(_ overlay: OverlayController, store: SessionStore, missing: [Shortcut]) {
         let now = Date()
         let previousDay = now.addingTimeInterval(-27 * 60 * 60)
@@ -1703,8 +1750,20 @@ enum SelfChecks {
             overlay.checkArchiveKeys()
             precondition(!store.showsAllSummaries, "The default preview should show Compact")
             if let previewDirectory { overlay.renderPreview(in: previewDirectory) }
+            // Chats are working in this list, so their marks are turning. Let the checks above finish
+            // moving things first.
+            try? await Task.sleep(for: .milliseconds(700))
+            let openShare = await idleShare()
+            precondition(openShare < 0.15,
+                         "An open sidebar nobody touches used \(Int(openShare * 100))% of a core")
             overlay.close()
             precondition(!overlay.isShowing && !store.keyboardMode)
+            try? await Task.sleep(for: .milliseconds(700))
+            let closedShare = await idleShare()
+            precondition(closedShare < 0.05,
+                         "A closed sidebar used \(Int(closedShare * 100))% of a core while chats were working")
+            print(String(format: "Idle cost with chats working: %.1f%% of a core open, %.1f%% closed.",
+                         openShare * 100, closedShare * 100))
             overlay.followsPointer = true
             if CommandLine.arguments.contains("--pointer-check") {
                 if let hovered = await overlay.checkPointer() {
