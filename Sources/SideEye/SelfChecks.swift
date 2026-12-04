@@ -836,6 +836,34 @@ enum SelfChecks {
                      && LocalSummaryEngine.pause(afterFailures: 4) == 1200
                      && LocalSummaryEngine.pause(afterFailures: 30) == 7200,
                      "A model that keeps failing is left alone for longer each time, up to two hours")
+
+        let file = { (pid: Int, status: String?, kind: String) -> Data in
+            var fields: [String: Any] = ["pid": pid, "sessionId": "session-\(pid)", "cwd": "/tmp/harbor",
+                                         "startedAt": 1_000, "kind": kind]
+            fields["status"] = status
+            return try! JSONSerialization.data(withJSONObject: fields)
+        }
+        let list = { (agents: [[String: Any]]) -> Data in try! JSONSerialization.data(withJSONObject: agents) }
+        let plain: [String: Any] = ["kind": "interactive", "cwd": "/tmp/harbor", "startedAt": 1_000,
+                                    "sessionId": "session-41", "pid": 41, "status": "busy"]
+        precondition(!ClaudeProvider.agentListAdds(list: list([plain]), sessionFiles: [file(41, "busy", "interactive")])
+                     && !ClaudeProvider.agentListAdds(list: list([]), sessionFiles: []),
+                     "A list that repeats the session files adds nothing")
+        var background = plain
+        background["kind"] = "background"
+        var elsewhere = plain
+        elsewhere["pid"] = 42
+        precondition(ClaudeProvider.agentListAdds(list: list([background]), sessionFiles: [file(41, "busy", "interactive")])
+                     && ClaudeProvider.agentListAdds(list: list([elsewhere]), sessionFiles: [file(41, "busy", "interactive")])
+                     && ClaudeProvider.agentListAdds(list: list([plain]), sessionFiles: [file(41, nil, "interactive")])
+                     && ClaudeProvider.agentListAdds(list: list([]), sessionFiles: [file(41, "busy", "background")]),
+                     "Background agents, sessions without a file and files without a status need the list")
+        precondition(ClaudeProvider.agentListInterval(addsToFiles: true, sinceFilesChanged: 900, failures: 0) == 8
+                     && ClaudeProvider.agentListInterval(addsToFiles: false, sinceFilesChanged: 5, failures: 0) == 8
+                     && ClaudeProvider.agentListInterval(addsToFiles: false, sinceFilesChanged: 900, failures: 2) == 8
+                     && ClaudeProvider.agentListInterval(addsToFiles: false, sinceFilesChanged: 900, failures: 0) == 60
+                     && ClaudeProvider.agentListInterval(addsToFiles: false, sinceFilesChanged: 900, failures: 9) == 60,
+                     "The claude command is asked often only while its answer can differ from the files")
     }
 
     /// With the sidebar closed, a working chat is given one line when it turns up and keeps it through

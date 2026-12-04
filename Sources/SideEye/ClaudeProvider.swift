@@ -87,6 +87,9 @@ final class ClaudeProvider: @unchecked Sendable {
     private var cliRefreshInProgress = false
     private var lastCLIRefresh = Date.distantPast
     private var lastCLISuccess = Date.distantPast
+    private var cliFailures = 0
+    private var registrySignature = Set<String>()
+    private var registryChangedAt = Date.distantPast
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
@@ -100,8 +103,8 @@ final class ClaudeProvider: @unchecked Sendable {
 
     func scan() -> [Session] {
         let now = Date()
-        let agents = cachedAgents(at: now)
         let entries = registryEntries()
+        let agents = cachedAgents(at: now, registry: entries)
         var sessions: [String: Session] = [:]
 
         for entry in entries {
@@ -248,10 +251,42 @@ final class ClaudeProvider: @unchecked Sendable {
         return entry
     }
 
-    private func cachedAgents(at now: Date) -> [AgentEntry] {
+    /// Whether the `claude agents` list says anything the session files do not: a background agent, a
+    /// session with no file of its own, or a status that a file leaves out.
+    private static func listAdds(_ agents: [AgentEntry], to registry: [RegistryEntry]) -> Bool {
+        if registry.contains(where: { $0.status == nil || $0.kind == "background" }) { return true }
+        return agents.contains { agent in
+            agent.kind == "background" ||
+                !registry.contains { $0.pid == agent.pid && $0.sessionId == agent.sessionId }
+        }
+    }
+
+    /// The same question, asked of the two as Claude writes them.
+    static func agentListAdds(list: Data, sessionFiles: [Data]) -> Bool {
+        let decoder = JSONDecoder()
+        let agents = (try? decoder.decode([AgentEntry].self, from: list)) ?? []
+        return listAdds(agents, to: sessionFiles.compactMap { try? decoder.decode(RegistryEntry.self, from: $0) })
+    }
+
+    /// How long one answer of `claude agents` is good for. Asking starts a whole program, so it is asked
+    /// every few seconds only while its answer can differ from the session files: when it last said more
+    /// than they do, when a session has just started or ended, or after an answer that did not come.
+    static func agentListInterval(addsToFiles: Bool, sinceFilesChanged: TimeInterval, failures: Int) -> TimeInterval {
+        addsToFiles || sinceFilesChanged < 30 || (1...3).contains(failures) ? 8 : 60
+    }
+
+    private func cachedAgents(at now: Date, registry: [RegistryEntry]) -> [AgentEntry] {
         cliLock.lock()
         defer { cliLock.unlock() }
-        if !cliRefreshInProgress && now.timeIntervalSince(lastCLIRefresh) >= 8 {
+        let signature = Set(registry.map { "\($0.pid):\($0.sessionId):\($0.kind ?? "")" })
+        if signature != registrySignature {
+            registrySignature = signature
+            registryChangedAt = now
+        }
+        let interval = Self.agentListInterval(addsToFiles: Self.listAdds(cliEntries, to: registry),
+                                              sinceFilesChanged: now.timeIntervalSince(registryChangedAt),
+                                              failures: cliFailures)
+        if !cliRefreshInProgress && now.timeIntervalSince(lastCLIRefresh) >= interval {
             lastCLIRefresh = now
             cliRefreshInProgress = true
             let executable = Self.claudeExecutable(in: home)
@@ -265,12 +300,15 @@ final class ClaudeProvider: @unchecked Sendable {
                 if let entries {
                     self.cliEntries = entries
                     self.lastCLISuccess = Date()
+                    self.cliFailures = 0
+                } else if executable != nil {
+                    self.cliFailures += 1
                 }
                 self.cliRefreshInProgress = false
                 self.cliLock.unlock()
             }
         }
-        return now.timeIntervalSince(lastCLISuccess) < 30 ? cliEntries : []
+        return now.timeIntervalSince(lastCLISuccess) < interval + 22 ? cliEntries : []
     }
 
     private static func interactiveStatus(_ raw: String?, desktop: DesktopEntry?,
