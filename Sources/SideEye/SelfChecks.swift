@@ -116,6 +116,7 @@ enum SelfChecks {
         checkLegacyMigration()
         checkClosedCodexDatabases(now: now)
         checkDetailLines(now: now)
+        checkCursorRoster(now: now)
         checkOpenAtLogin()
         checkSummaryNote(now: now)
         checkUpdates(now: now)
@@ -1053,6 +1054,211 @@ enum SelfChecks {
         precondition(finishedCurrent.latestRequest?.contains("welcome email") == true
                      && finishedCurrent.latestOutcome?.contains("subject lines are drafted") == true,
                      "A copy that has caught up should give the request and the final reply")
+    }
+
+    /// Cursor's agents window saves its roster in a Chromium localStorage folder. The reader has to
+    /// find the newest copy across that folder's files and turn each row into the right kind of chat.
+    private static func checkCursorRoster(now: Date) {
+        // Snappy: three literal bytes, a copy that runs into itself, then a copy with a two-byte distance.
+        precondition(LevelDBReader.snappyDecompress([12, 0x08, 97, 98, 99, 0x15, 3], limit: 100) == Array("abcabcabcabc".utf8)
+                     && LevelDBReader.snappyDecompress([6, 0x08, 97, 98, 99, 0x0a, 3, 0], limit: 100) == Array("abcabc".utf8),
+                     "Snappy copies should repeat earlier output")
+        precondition(LevelDBReader.snappyDecompress([6, 0x08, 97, 98, 99, 0x0a, 9, 0], limit: 100) == nil
+                     && LevelDBReader.snappyDecompress([12, 0x08, 97, 98, 99], limit: 100) == nil
+                     && LevelDBReader.snappyDecompress([12, 0x08, 97, 98, 99, 0x15, 3], limit: 8) == nil,
+                     "Damaged or oversized Snappy data should be turned down, not read past its end")
+
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent("side-eye-cursor-roster-" + UUID().uuidString, isDirectory: true)
+        let folder = home.appendingPathComponent(DesktopProvider.cursorRosterFolder, isDirectory: true)
+        let storage = home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage", isDirectory: true)
+        try! files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try! files.createDirectory(at: storage, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+        let suite = "side-eye-cursor-roster-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing test preferences") }
+        defer { discard(defaults, suite: suite) }
+
+        let key = Array("_\(DesktopProvider.cursorRosterOrigin)".utf8) + [0, 1] + Array(DesktopProvider.cursorRosterKey.utf8)
+        let stamp = Int64(now.timeIntervalSince1970 * 1000)
+        func row(_ id: String, _ title: String, _ status: String = "idle", host: String = "local", age: Int64 = 60_000,
+                 running: String? = nil, unread: Bool = false, source: String = "desktop", extra: String = "") -> String {
+            let turn = running.map { "\"\($0)\"" } ?? "null"
+            return "{\"hostId\":\"\(host)\",\"sessionId\":\"\(id)\",\"title\":\"\(title)\",\"status\":\"\(status)\","
+                + "\"updatedAtMs\":\(stamp - age),\"runningTurnId\":\(turn),\"archived\":false,\"unread\":\(unread),"
+                + "\"source\":\"\(source)\"\(extra)}"
+        }
+        func roster(_ rows: [String]) -> [UInt8] {
+            let json = "{\"shape\":\"sessionId,status\",\"snapshot\":{\"connection\":{\"kind\":\"connected\"},"
+                + "\"agents\":[\(rows.joined(separator: ","))],\"workspaces\":[]}}"
+            // Chromium marks a value with a zero byte when it stores it as UTF-16.
+            return [0] + Array(("account-1\n" + json).data(using: .utf16LittleEndian)!)
+        }
+        // Enough archived rows to push the roster across several of the log's 32 KB blocks.
+        let filler = (0..<700).map { row("filler-\($0)", "Old harbor note \($0)", age: 600_000)
+            .replacingOccurrences(of: "\"archived\":false", with: "\"archived\":true") }
+        let earlier = roster([row("bc-harbor-1", "Harbor signup form", host: "cloud", age: 900_000)])
+        let current = roster([
+            row("bc-harbor-1", "Harbor signup form", "running", host: "cloud", running: "turn-7"),
+            row("tide-1", "Tide table import", "awaiting-input"),
+            row("lighthouse-1", "Lighthouse copy", unread: true),
+            row("ferry-1", "Ferry timetable"),
+            row("buoy-1", "", extra: ",\"noTurnRan\":true"),
+            row("bc-parked-1", "Parked dock survey", host: "cloud", running: "cloud-parked"),
+            row("claude-code-1", "Signup email draft", source: "third_party"),
+            row("worker-1", "Harbor worker", extra: ",\"parentId\":\"bc-harbor-1\""),
+            row("draft-1", "Unsent note", extra: ",\"draft\":true"),
+            row("stale-1", "Last week's tide table", age: 3 * 86_400_000),
+            row("bc-quay-1", "Quay repaint", host: "cloud", age: 3_600_000).replacingOccurrences(of: "\"archived\":false", with: "\"archived\":true"),
+            "{\"sessionId\":7,\"title\":\"Row in a shape this app does not know\"}",
+        ] + filler)
+        precondition(current.count > 100_000, "The fixture should span several log blocks")
+
+        // An older copy sits in a sorted table, compressed; the newest is still in the log.
+        try! Data(fixtureLevelTable([(key, 5, earlier), (Array("_other".utf8), 6, [1, 120])])).write(to: folder.appendingPathComponent("000005.ldb"))
+        try! Data(fixtureLevelLog([(7, [(Array("_other".utf8), [1, 121])]), (9, [(key, current)])])).write(to: folder.appendingPathComponent("000007.log"))
+        precondition(LevelDBReader.value(for: key, in: folder) == current
+                     && LevelDBReader.value(for: Array("_other".utf8), in: folder) == [1, 121]
+                     && LevelDBReader.value(for: Array("_missing".utf8), in: folder) == nil,
+                     "The newest write of a key should win, whichever file holds it")
+        try! Data(fixtureLevelLog([(3, [(key, [1, 120])])])).write(to: folder.appendingPathComponent("000003.log"))
+        precondition(LevelDBReader.value(for: key, in: folder) == current, "An older log should not win over a newer one")
+        try! files.removeItem(at: folder.appendingPathComponent("000003.log"))
+        precondition(LevelDBReader.localStorageText(key: DesktopProvider.cursorRosterKey, origin: DesktopProvider.cursorRosterOrigin,
+                                                    in: folder)?.hasPrefix("account-1\n{") == true)
+
+        // The editor's older list knows the same cloud agent from before, one the roster has not got,
+        // and one that has since been archived in the agents window.
+        createFixtureDatabase(at: storage.appendingPathComponent("state.vscdb"), sql: """
+            CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
+            INSERT INTO ItemTable VALUES ('glass.lastSignedInAuthId', 'account-1'),
+                ('cloudAgentRepository.agents.account-1', '[
+                    {"bcId":"bc-harbor-1","name":"Harbor signup form","workflowStatus":2,"status":2,"updatedAt":\(stamp - 7_200_000)},
+                    {"bcId":"bc-pier-1","name":"Pier lighting plan","workflowStatus":1,"status":1,"updatedAt":\(stamp - 30_000)},
+                    {"bcId":"bc-quay-1","name":"Quay repaint","workflowStatus":2,"status":2,"updatedAt":\(stamp - 7_200_000)}]');
+            """)
+
+        final class Flag: @unchecked Sendable { var open = true }
+        let cursor = Flag()
+        let provider = DesktopProvider(home: home, defaults: defaults, cursorIsOpen: { cursor.open })
+        defaults.set(false, forKey: Source.grok.enabledKey)
+        var chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(Set(chats.keys) == ["cursor:bc-harbor-1", "cursor:tide-1", "cursor:lighthouse-1", "cursor:ferry-1",
+                                         "cursor:buoy-1", "cursor:bc-parked-1", "cursor:bc-pier-1"],
+                     "Archived rows, drafts, workers, other apps' chats, old chats and unreadable rows stay out, got \(chats.keys.sorted())")
+        precondition(chats["cursor:bc-quay-1"] == nil, "A chat archived in the agents window should not come back from the editor's list")
+        let harbor = chats["cursor:bc-harbor-1"]!
+        precondition(harbor.status == .working && harbor.detail == "Cloud agent" && harbor.title == "Harbor signup form"
+                     && harbor.route == .url("cursor://anysphere.cursor-deeplink/background-agent?bcId=bc-harbor-1"),
+                     "A running cloud agent should come from the roster, not the editor's older list, got \(harbor)")
+        precondition(chats["cursor:tide-1"]?.status == .needsInput
+                     && chats["cursor:tide-1"]?.route == .url("cursor://anysphere.cursor-deeplink/agent?id=tide-1"))
+        precondition(chats["cursor:lighthouse-1"]?.status == .ready && chats["cursor:lighthouse-1"]?.reviewedBySource == nil,
+                     "An unread reply needs review")
+        precondition(chats["cursor:ferry-1"]?.status == .ready && chats["cursor:ferry-1"]?.reviewedBySource == true,
+                     "A reply you read in Cursor stays in Review, marked read")
+        precondition(chats["cursor:buoy-1"]?.status == .idle && chats["cursor:buoy-1"]?.title == "Cursor chat")
+        precondition(chats["cursor:bc-parked-1"]?.status == .ready, "A parked cloud agent is not running")
+        precondition(chats["cursor:bc-pier-1"]?.status == .working, "A chat only the editor's list knows still shows")
+
+        // With Cursor closed nobody keeps the roster current, so "running" is no longer known to be true.
+        cursor.open = false
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chats["cursor:bc-harbor-1"]?.status == .unknown && chats["cursor:tide-1"]?.status == .needsInput
+                     && chats["cursor:ferry-1"]?.status == .ready)
+        cursor.open = true
+
+        // Cursor saves a new roster: the run has finished and its reply is unread.
+        let finished = roster([row("bc-harbor-1", "Harbor signup form", host: "cloud", age: 0, unread: true)])
+        try! Data(fixtureLevelLog([(7, [(Array("_other".utf8), [1, 121])]), (9, [(key, current)]), (11, [(key, finished)])]))
+            .write(to: folder.appendingPathComponent("000007.log"))
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chats["cursor:bc-harbor-1"]?.status == .ready && chats["cursor:bc-harbor-1"]?.reviewedBySource == nil
+                     && chats["cursor:tide-1"] == nil, "A newly saved roster should replace the one read before")
+
+        // Signed out, Cursor clears the saved roster; deleting the key does the same.
+        try! Data(fixtureLevelLog([(13, [(key, nil)])])).write(to: folder.appendingPathComponent("000009.log"))
+        precondition(LevelDBReader.value(for: key, in: folder) == nil)
+        precondition(provider.scan().map(\.id) == ["cursor:bc-harbor-1", "cursor:bc-pier-1", "cursor:bc-quay-1"]
+                     && provider.scan().first?.status == .ready, "Without a roster the editor's list is all there is")
+    }
+
+    /// A LevelDB log: 32 KB blocks of record fragments, each with a 7-byte header.
+    private static func fixtureLevelLog(_ batches: [(sequence: UInt64, writes: [(key: [UInt8], value: [UInt8]?)])]) -> [UInt8] {
+        var log: [UInt8] = []
+        for batch in batches {
+            var record = fixtureLittleEndian(batch.sequence, count: 8) + fixtureLittleEndian(UInt64(batch.writes.count), count: 4)
+            for write in batch.writes {
+                record += [write.value == nil ? 0 : 1] + fixtureVarint(write.key.count) + write.key
+                if let value = write.value { record += fixtureVarint(value.count) + value }
+            }
+            var offset = 0
+            var first = true
+            repeat {
+                var left = 32_768 - log.count % 32_768
+                if left < 7 {
+                    log += [UInt8](repeating: 0, count: left)
+                    left = 32_768
+                }
+                let count = min(record.count - offset, left - 7)
+                let last = offset + count == record.count
+                let kind: UInt8 = first ? (last ? 1 : 2) : (last ? 4 : 3)
+                log += [0, 0, 0, 0] + fixtureLittleEndian(UInt64(count), count: 2) + [kind] + record[offset..<offset + count]
+                offset += count
+                first = false
+            } while offset < record.count
+        }
+        return log
+    }
+
+    /// A LevelDB table with one Snappy-compressed data block, an index and a footer.
+    private static func fixtureLevelTable(_ entries: [(key: [UInt8], sequence: UInt64, value: [UInt8])]) -> [UInt8] {
+        func block(_ entries: [(key: [UInt8], value: [UInt8])]) -> [UInt8] {
+            var block: [UInt8] = []
+            for entry in entries {
+                block += fixtureVarint(0) + fixtureVarint(entry.key.count) + fixtureVarint(entry.value.count) + entry.key + entry.value
+            }
+            return block + fixtureLittleEndian(0, count: 4) + fixtureLittleEndian(1, count: 4)
+        }
+        // Snappy made of literal runs only: valid, and enough to take the reader through unpacking.
+        func packed(_ bytes: [UInt8]) -> [UInt8] {
+            var packed = fixtureVarint(bytes.count)
+            var offset = 0
+            while offset < bytes.count {
+                let count = min(60, bytes.count - offset)
+                packed += [UInt8((count - 1) << 2)] + bytes[offset..<offset + count]
+                offset += count
+            }
+            return packed
+        }
+        let sorted = entries.map { (key: $0.key + fixtureLittleEndian($0.sequence << 8 | 1, count: 8), value: $0.value) }
+            .sorted { $0.key.dropLast(8).lexicographicallyPrecedes($1.key.dropLast(8)) }
+        var table: [UInt8] = []
+        let data = packed(block(sorted))
+        table += data + [1, 0, 0, 0, 0]
+        let meta = block([])
+        let metaOffset = table.count
+        table += meta + [0, 0, 0, 0, 0]
+        let index = block([(sorted.last!.key, fixtureVarint(0) + fixtureVarint(data.count))])
+        let indexOffset = table.count
+        table += index + [0, 0, 0, 0, 0]
+        var footer = fixtureVarint(metaOffset) + fixtureVarint(meta.count) + fixtureVarint(indexOffset) + fixtureVarint(index.count)
+        footer += [UInt8](repeating: 0, count: 40 - footer.count)
+        return table + footer + [0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb]
+    }
+
+    private static func fixtureVarint(_ value: Int) -> [UInt8] {
+        var value = value
+        var bytes: [UInt8] = []
+        while value >= 0x80 {
+            bytes.append(UInt8(value & 0x7f) | 0x80)
+            value >>= 7
+        }
+        return bytes + [UInt8(value)]
+    }
+
+    private static func fixtureLittleEndian(_ value: UInt64, count: Int) -> [UInt8] {
+        (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * UInt64($0))) }
     }
 
     private static func createFixtureDatabase(at url: URL, sql: String) {

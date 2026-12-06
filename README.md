@@ -167,7 +167,7 @@ The exact model and its license are in [the model notes](ModelLicenses/SideEyeSu
 | --- | --- | --- |
 | Codex | Up to 32 non-archived chats active in the last 24 hours. Completion and read state come from local history. Input requests use the installed app’s live status when available. | Exact thread link |
 | Claude Code | Live Desktop and terminal sessions, plus available CLI background jobs. Working, waiting, and completion come from the session registry and CLI. | Exact Desktop link or terminal TTY. Terminal switching can require macOS Automation access. Ghostty needs 1.4 or later for TTY lookup. |
-| Cursor | Local agent chats and cloud agents active in the last 48 hours. Status comes from available generation, approval, and unread fields. | Exact local or cloud agent link |
+| Cursor | Local agent chats and cloud agents active in the last 48 hours, from the agents window’s saved roster and the editor’s chat list. Status comes from the running, waiting, approval, and unread fields they hold. | Exact local or cloud agent link |
 | Grok Bot | Agent chats active in the last 48 hours. The local roster supplies unread replies and requests for input. | Exact agent link. The roster identifies the agent even when an unread reply is in one of its subthreads. |
 
 Side Eye scans local metadata about every four seconds and keeps archived chats and app settings in local preferences. Changes to apps’ local formats can affect discovery or state reporting.
@@ -177,6 +177,7 @@ Side Eye scans local metadata about every four seconds and keeps archived chats 
 - **Codex.** Scheduled automation runs are hidden by default. Turn on **Include scheduled automation runs** to include them in the sidebar, the pill’s count and nudges.
 - **Grok Bot, main agents.** To show only your main agents, choose **Main only** next to **Agents shown** and check as many agents as you like. The choices hold every agent in Grok Bot, including archived ones and ones with no recent chat. An agent you create later is shown by itself unless you turn off **Show new agents automatically**. The sidebar shows a **Main** badge on your marked agents.
 - **Grok Bot, Working.** Grok Bot keeps no running flag on disk, so Side Eye reads the end of each transcript. A chat counts as working while a request waits for its first answer (up to 10 minutes for yours, 15 for one from another agent), for 5 minutes after a short first reply or a progress note such as “The search is running”, and for 20 seconds after any other message, because agents usually send several in a row.
+- **Cursor, agents window.** Cursor 3 keeps the chats of its agents window in a roster it saves a few seconds after any of them changes, and only while Cursor is open. Side Eye reads that roster, so a cloud agent is as current as Cursor’s own copy of it. While Cursor is closed, an agent that was running when it quit shows **Status unavailable**. Chats from other apps that Cursor lists, such as Claude Code, come from those apps.
 - **Read replies.** Grok Bot and Cursor report a reply you have read as read rather than idle, so it stays under Review until you archive it.
 
 ## Build and check

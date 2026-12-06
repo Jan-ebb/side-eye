@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SQLite3
 
@@ -12,10 +13,19 @@ final class DesktopProvider: @unchecked Sendable {
     /// window are not sessions, but Settings still needs to offer their agents as main agents.
     private(set) var grokAgents: [GrokAgent] = []
     private var grokTails: [String: (stamp: FileStamp, tail: GrokTail)] = [:]
+    private var cursorRosterStamp: [String] = []
+    private var cursorRosterRows: [CursorRosterRow] = []
+    private let cursorIsOpen: @Sendable () -> Bool
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard,
+         cursorIsOpen: @escaping @Sendable () -> Bool = DesktopProvider.cursorAppIsOpen) {
         self.home = home
         self.defaults = defaults
+        self.cursorIsOpen = cursorIsOpen
+    }
+
+    static let cursorAppIsOpen: @Sendable () -> Bool = {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.todesktop.230313mzl4w4u92").isEmpty
     }
 
     func scan() -> [Session] {
@@ -28,8 +38,101 @@ final class DesktopProvider: @unchecked Sendable {
 
     private func cursorSessions(since cutoff: Date) -> [Session] {
         let url = home.appending(path: "Library/Application Support/Cursor/User/globalStorage/state.vscdb")
-        guard let database = ReadOnlyDatabase(url) else { return [] }
-        return cursorLocalSessions(in: database, since: cutoff) + cursorCloudSessions(in: database, since: cutoff)
+        var sessions: [Session] = []
+        if let database = ReadOnlyDatabase(url) {
+            sessions = cursorLocalSessions(in: database, since: cutoff) + cursorCloudSessions(in: database, since: cutoff)
+        }
+        // Cursor 3's agents window keeps its own list and no longer updates the editor's. A chat both
+        // lists know is taken from the one that heard from it last.
+        var places = Dictionary(sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        var hidden: Set<String> = []
+        let rows = cursorRoster()
+        let open = rows.isEmpty || cursorIsOpen()
+        for row in rows {
+            guard Self.validAgentID(row.sessionId), let stamp = row.updatedAtMs else { continue }
+            let id = "cursor:\(row.sessionId)"
+            let session = Self.cursorRosterSession(row, since: cutoff, cursorIsOpen: open)
+            if let place = places[id] {
+                guard Date(timeIntervalSince1970: stamp / 1000) >= sessions[place].updatedAt else { continue }
+                // A chat archived in the agents window goes, even if the editor's list still shows it.
+                if let session { sessions[place] = session } else { hidden.insert(id) }
+            } else if let session {
+                places[id] = sessions.count
+                sessions.append(session)
+            }
+        }
+        return hidden.isEmpty ? sessions : sessions.filter { !hidden.contains($0.id) }
+    }
+
+    /// Where Cursor's agents window keeps what its page stored: a Chromium localStorage folder.
+    static let cursorRosterFolder = "Library/Application Support/Cursor/Partitions/molten/Local Storage/leveldb"
+    static let cursorRosterKey = "molten-glass.boot-roster"
+    static let cursorRosterOrigin = "cursor-file://renderer"
+
+    /// The roster Cursor's agents window saves a few seconds after any of its chats changes: local and
+    /// cloud agents, each with whether it is running, waiting for you or unread.
+    private func cursorRoster() -> [CursorRosterRow] {
+        let folder = home.appending(path: Self.cursorRosterFolder)
+        let files = ((try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])) ?? [])
+            .filter { ["log", "ldb"].contains($0.pathExtension) }
+        let stamp = files.compactMap { url -> String? in
+            guard let stamp = FileStamp(url: url) else { return nil }
+            return "\(url.lastPathComponent) \(stamp.size) \(stamp.modified.timeIntervalSince1970)"
+        }.sorted()
+        if stamp != cursorRosterStamp {
+            cursorRosterStamp = stamp
+            let text = stamp.isEmpty ? nil : LevelDBReader.localStorageText(
+                key: Self.cursorRosterKey, origin: Self.cursorRosterOrigin, in: folder)
+            if let text, !text.isEmpty {
+                // A roster caught halfway through being written keeps the last good one on show.
+                if let rows = Self.cursorRosterRows(in: text) { cursorRosterRows = rows }
+            } else {
+                cursorRosterRows = []
+            }
+        }
+        return cursorRosterRows
+    }
+
+    /// The saved value is the signed-in account, a line break, then the roster as JSON.
+    static func cursorRosterRows(in text: String) -> [CursorRosterRow]? {
+        guard let lineBreak = text.firstIndex(of: "\n"),
+              let roster = try? JSONDecoder().decode(CursorRoster.self, from: Data(text[text.index(after: lineBreak)...].utf8))
+        else { return nil }
+        return roster.snapshot.agents.compactMap(\.row)
+    }
+
+    static func cursorRosterSession(_ row: CursorRosterRow, since cutoff: Date, cursorIsOpen: Bool) -> Session? {
+        // Chats from other apps that Cursor lists, such as Claude Code, are read from those apps.
+        guard validAgentID(row.sessionId), row.archived != true, row.draft != true, row.parentId == nil,
+              row.cloudSubagent != true, row.source != "third_party", let stamp = row.updatedAtMs else { return nil }
+        let updatedAt = Date(timeIntervalSince1970: stamp / 1000)
+        guard updatedAt >= cutoff else { return nil }
+        let isCloud = row.hostId == "cloud"
+        let running = row.runningTurnId != nil && row.runningTurnId != "cloud-parked"
+        let status: SessionStatus
+        if row.status == "awaiting-input" {
+            status = .needsInput
+        } else if row.status == "running" || running {
+            // Cursor saves the roster only while it is open, so a closed Cursor's "running" may be long over.
+            status = cursorIsOpen ? .working : .unknown
+        } else if row.unread == true || row.noTurnRan != true {
+            // A finished reply you have read stays in Review, marked read, instead of turning idle.
+            status = .ready
+        } else {
+            status = .idle
+        }
+        return Session(
+            id: "cursor:\(row.sessionId)", source: .cursor,
+            title: displayTitle(row.title, fallback: isCloud ? "Cursor cloud agent" : "Cursor chat"),
+            detail: isCloud ? "Cloud agent" : "", status: status, updatedAt: updatedAt,
+            route: isCloud
+                ? agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/background-agent", id: row.sessionId, queryName: "bcId")
+                : agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/agent", id: row.sessionId),
+            activityID: String(Int64(stamp)),
+            reviewedBySource: status == .ready && row.unread != true ? true : nil,
+            completedAt: status == .ready ? updatedAt : nil
+        )
     }
 
     private func cursorLocalSessions(in database: ReadOnlyDatabase, since cutoff: Date) -> [Session] {
@@ -377,6 +480,42 @@ private struct CursorCloudRow: Decodable {
     let lastMessageActivityAtMs: Int64?
     let updatedAt: Int64?
     let createdAt: Int64?
+}
+
+private struct CursorRoster: Decodable {
+    let snapshot: Snapshot
+
+    struct Snapshot: Decodable {
+        let agents: [Entry]
+    }
+
+    /// A row Cursor wrote in a shape this app does not know is left out; the others still count.
+    struct Entry: Decodable {
+        let row: CursorRosterRow?
+
+        init(from decoder: Decoder) throws {
+            row = try? CursorRosterRow(from: decoder)
+        }
+    }
+}
+
+/// One agent in the roster of Cursor's agents window.
+struct CursorRosterRow: Decodable, Equatable {
+    let sessionId: String
+    var hostId: String? = nil
+    var title: String? = nil
+    /// "running", "awaiting-input" or "idle".
+    var status: String? = nil
+    var updatedAtMs: Double? = nil
+    var runningTurnId: String? = nil
+    var archived: Bool? = nil
+    var unread: Bool? = nil
+    var draft: Bool? = nil
+    var noTurnRan: Bool? = nil
+    var cloudSubagent: Bool? = nil
+    var parentId: String? = nil
+    /// "third_party" marks a chat from another app that Cursor only lists.
+    var source: String? = nil
 }
 
 /// The newest message in a Grok Bot transcript and how it sits in its turn.
