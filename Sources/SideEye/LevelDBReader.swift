@@ -8,37 +8,53 @@ enum LevelDBReader {
 
     /// The text a page stored under `key` in localStorage, or nil when it stored nothing there.
     static func localStorageText(key: String, origin: String, in folder: URL) -> String? {
+        localStorageTexts(keys: [key], origin: origin, in: folder)[key]
+    }
+
+    /// The texts a page stored under `keys` in localStorage, read in one pass over the folder.
+    static func localStorageTexts(keys: [String], origin: String, in folder: URL) -> [String: String] {
         // Chromium files a localStorage key as "_<origin>", a zero byte, then the key marked Latin-1.
-        let stored = Array("_\(origin)".utf8) + [0, 1] + Array(key.utf8)
-        guard let value = value(for: stored, in: folder), let encoding = value.first else { return nil }
-        let text = Data(value.dropFirst())
-        switch encoding {
-        case 0: return String(data: text, encoding: .utf16LittleEndian)
-        case 1: return String(data: text, encoding: .isoLatin1)
-        default: return nil
+        let stored = keys.map { Array("_\(origin)".utf8) + [0, 1] + Array($0.utf8) }
+        var texts: [String: String] = [:]
+        for (key, value) in zip(keys, values(for: stored, in: folder)) {
+            guard let value, let encoding = value.first else { continue }
+            let text = Data(value.dropFirst())
+            switch encoding {
+            case 0: texts[key] = String(data: text, encoding: .utf16LittleEndian)
+            case 1: texts[key] = String(data: text, encoding: .isoLatin1)
+            default: break
+            }
         }
+        return texts
     }
 
     /// The newest value stored under `key`, or nil when the key is missing or was deleted.
     static func value(for key: [UInt8], in folder: URL) -> [UInt8]? {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
-        var newest: (sequence: UInt64, value: [UInt8]?)?
-        let offer: (UInt64, [UInt8]?) -> Void = { sequence, value in
-            if newest.map({ sequence >= $0.sequence }) ?? true { newest = (sequence, value) }
-        }
+        values(for: [key], in: folder)[0]
+    }
+
+    /// The newest value stored under each of `keys`, in the same order; each file is read once.
+    static func values(for keys: [[UInt8]], in folder: URL) -> [[UInt8]?] {
+        var newest = [(sequence: UInt64, value: [UInt8]?)?](repeating: nil, count: keys.count)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return keys.map { _ in nil } }
         for name in names where name.hasSuffix(".log") || name.hasSuffix(".ldb") {
             let url = folder.appendingPathComponent(name)
             // Read a copy: the owner may shorten or delete the file at any moment.
             guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maximumFileSize,
                   let data = try? Data(contentsOf: url), data.count <= maximumFileSize else { continue }
             let bytes = [UInt8](data)
-            if name.hasSuffix(".log") {
-                scanLog(bytes, key: key, offer: offer)
-            } else {
-                scanTable(bytes, key: key, offer: offer)
+            for (place, key) in keys.enumerated() {
+                let offer: (UInt64, [UInt8]?) -> Void = { sequence, value in
+                    if newest[place].map({ sequence >= $0.sequence }) ?? true { newest[place] = (sequence, value) }
+                }
+                if name.hasSuffix(".log") {
+                    scanLog(bytes, key: key, offer: offer)
+                } else {
+                    scanTable(bytes, key: key, offer: offer)
+                }
             }
         }
-        return newest?.value
+        return newest.map { $0?.value }
     }
 
     // MARK: Write-ahead log

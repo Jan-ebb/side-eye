@@ -1110,13 +1110,30 @@ enum SelfChecks {
             row("draft-1", "Unsent note", extra: ",\"draft\":true"),
             row("stale-1", "Last week's tide table", age: 3 * 86_400_000),
             row("bc-quay-1", "Quay repaint", host: "cloud", age: 3_600_000).replacingOccurrences(of: "\"archived\":false", with: "\"archived\":true"),
+            row("bc-breakwater-1", "Breakwater audit", host: "cloud"),
+            row("bc-mooring-1", "Mooring fees", host: "cloud"),
+            row("bc-slipway-1", "Slipway photos", "running", host: "cloud", running: "turn-3"),
+            row("bc-anchor-1", "Anchor chain order", "running", host: "cloud", running: "turn-4"),
             "{\"sessionId\":7,\"title\":\"Row in a shape this app does not know\"}",
         ] + filler)
         precondition(current.count > 100_000, "The fixture should span several log blocks")
+        // Beside the roster Cursor saves its cloud agents, each with a phase, as Latin-1.
+        let cloudKey = Array("_\(DesktopProvider.cursorRosterOrigin)".utf8) + [0, 1] + Array(DesktopProvider.cursorCloudKey.utf8)
+        let cloud: [UInt8] = [1] + Array(("account-1\n{\"shape\":\"phase,sessionId\",\"agents\":["
+            + "{\"sessionId\":\"bc-breakwater-1\",\"phase\":\"running\",\"repo\":\"harbor/office\"},"
+            + "{\"sessionId\":\"bc-mooring-1\",\"phase\":\"starting\"},"
+            + "{\"sessionId\":\"bc-slipway-1\",\"phase\":\"ready\"},"
+            + "{\"sessionId\":\"bc-anchor-1\",\"phase\":\"error\"},"
+            + "{\"sessionId\":\"ferry-1\",\"phase\":\"running\"},"
+            + "{\"sessionId\":7,\"phase\":\"running\"},{\"sessionId\":\"bc-parked-1\"},\"not an agent\"]}").utf8)
 
         // An older copy sits in a sorted table, compressed; the newest is still in the log.
         try! Data(fixtureLevelTable([(key, 5, earlier), (Array("_other".utf8), 6, [1, 120])])).write(to: folder.appendingPathComponent("000005.ldb"))
-        try! Data(fixtureLevelLog([(7, [(Array("_other".utf8), [1, 121])]), (9, [(key, current)])])).write(to: folder.appendingPathComponent("000007.log"))
+        try! Data(fixtureLevelLog([(7, [(Array("_other".utf8), [1, 121])]), (9, [(key, current), (cloudKey, cloud)])])).write(to: folder.appendingPathComponent("000007.log"))
+        precondition(LevelDBReader.values(for: [cloudKey, Array("_missing".utf8), key], in: folder) == [cloud, nil, current],
+                     "Several keys read in one pass should each get their own newest value")
+        precondition(DesktopProvider.cursorCloudPhases(in: "account-1\n{\"agents\":[]}") == [:]
+                     && DesktopProvider.cursorCloudPhases(in: "account-1\n{\"agents\":") == nil)
         precondition(LevelDBReader.value(for: key, in: folder) == current
                      && LevelDBReader.value(for: Array("_other".utf8), in: folder) == [1, 121]
                      && LevelDBReader.value(for: Array("_missing".utf8), in: folder) == nil,
@@ -1144,7 +1161,8 @@ enum SelfChecks {
         defaults.set(false, forKey: Source.grok.enabledKey)
         var chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
         precondition(Set(chats.keys) == ["cursor:bc-harbor-1", "cursor:tide-1", "cursor:lighthouse-1", "cursor:ferry-1",
-                                         "cursor:buoy-1", "cursor:bc-parked-1", "cursor:bc-pier-1"],
+                                         "cursor:buoy-1", "cursor:bc-parked-1", "cursor:bc-pier-1", "cursor:bc-breakwater-1",
+                                         "cursor:bc-mooring-1", "cursor:bc-slipway-1", "cursor:bc-anchor-1"],
                      "Archived rows, drafts, workers, other apps' chats, old chats and unreadable rows stay out, got \(chats.keys.sorted())")
         precondition(chats["cursor:bc-quay-1"] == nil, "A chat archived in the agents window should not come back from the editor's list")
         let harbor = chats["cursor:bc-harbor-1"]!
@@ -1160,12 +1178,18 @@ enum SelfChecks {
         precondition(chats["cursor:buoy-1"]?.status == .idle && chats["cursor:buoy-1"]?.title == "Cursor chat")
         precondition(chats["cursor:bc-parked-1"]?.status == .ready, "A parked cloud agent is not running")
         precondition(chats["cursor:bc-pier-1"]?.status == .working, "A chat only the editor's list knows still shows")
+        precondition(chats["cursor:bc-breakwater-1"]?.status == .working && chats["cursor:bc-mooring-1"]?.status == .working,
+                     "A cloud agent whose phase is running or starting is working, though the roster still calls it idle")
+        precondition(chats["cursor:bc-slipway-1"]?.status == .ready,
+                     "A cloud agent whose phase is ready has finished, though the roster still calls it running")
+        precondition(chats["cursor:bc-anchor-1"]?.status == .working, "Any other phase leaves the roster to say")
+        precondition(chats["cursor:ferry-1"]?.status == .ready, "A phase is only for cloud agents")
 
         // With Cursor closed nobody keeps the roster current, so "running" is no longer known to be true.
         cursor.open = false
         chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
         precondition(chats["cursor:bc-harbor-1"]?.status == .unknown && chats["cursor:tide-1"]?.status == .needsInput
-                     && chats["cursor:ferry-1"]?.status == .ready)
+                     && chats["cursor:ferry-1"]?.status == .ready && chats["cursor:bc-breakwater-1"]?.status == .unknown)
         cursor.open = true
 
         // Cursor saves a new roster: the run has finished and its reply is unread.

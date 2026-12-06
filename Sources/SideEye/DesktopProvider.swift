@@ -15,6 +15,7 @@ final class DesktopProvider: @unchecked Sendable {
     private var grokTails: [String: (stamp: FileStamp, tail: GrokTail)] = [:]
     private var cursorRosterStamp: [String] = []
     private var cursorRosterRows: [CursorRosterRow] = []
+    private var cursorCloudPhases: [String: String] = [:]
     private let cursorIsOpen: @Sendable () -> Bool
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard,
@@ -51,7 +52,8 @@ final class DesktopProvider: @unchecked Sendable {
         for row in rows {
             guard Self.validAgentID(row.sessionId), let stamp = row.updatedAtMs else { continue }
             let id = "cursor:\(row.sessionId)"
-            let session = Self.cursorRosterSession(row, since: cutoff, cursorIsOpen: open)
+            let session = Self.cursorRosterSession(
+                row, cloudPhase: row.hostId == "cloud" ? cursorCloudPhases[row.sessionId] : nil, since: cutoff, cursorIsOpen: open)
             if let place = places[id] {
                 guard Date(timeIntervalSince1970: stamp / 1000) >= sessions[place].updatedAt else { continue }
                 // A chat archived in the agents window goes, even if the editor's list still shows it.
@@ -67,10 +69,13 @@ final class DesktopProvider: @unchecked Sendable {
     /// Where Cursor's agents window keeps what its page stored: a Chromium localStorage folder.
     static let cursorRosterFolder = "Library/Application Support/Cursor/Partitions/molten/Local Storage/leveldb"
     static let cursorRosterKey = "molten-glass.boot-roster"
+    static let cursorCloudKey = "molten-glass.boot-cloud"
     static let cursorRosterOrigin = "cursor-file://renderer"
 
-    /// The roster Cursor's agents window saves a few seconds after any of its chats changes: local and
-    /// cloud agents, each with whether it is running, waiting for you or unread.
+    /// The roster Cursor's agents window saves after any of its chats changes: local and cloud agents,
+    /// each with whether it is running, waiting for you or unread. Beside it Cursor saves a list of
+    /// cloud agents with the phase each is in, which is read along with it. Chromium writes both to
+    /// disk about once a minute at most, so what is read here can be that far behind.
     private func cursorRoster() -> [CursorRosterRow] {
         let folder = home.appending(path: Self.cursorRosterFolder)
         let files = ((try? FileManager.default.contentsOfDirectory(
@@ -82,13 +87,18 @@ final class DesktopProvider: @unchecked Sendable {
         }.sorted()
         if stamp != cursorRosterStamp {
             cursorRosterStamp = stamp
-            let text = stamp.isEmpty ? nil : LevelDBReader.localStorageText(
-                key: Self.cursorRosterKey, origin: Self.cursorRosterOrigin, in: folder)
-            if let text, !text.isEmpty {
+            let texts = stamp.isEmpty ? [:] : LevelDBReader.localStorageTexts(
+                keys: [Self.cursorRosterKey, Self.cursorCloudKey], origin: Self.cursorRosterOrigin, in: folder)
+            if let text = texts[Self.cursorRosterKey], !text.isEmpty {
                 // A roster caught halfway through being written keeps the last good one on show.
                 if let rows = Self.cursorRosterRows(in: text) { cursorRosterRows = rows }
             } else {
                 cursorRosterRows = []
+            }
+            if let text = texts[Self.cursorCloudKey], !text.isEmpty {
+                if let phases = Self.cursorCloudPhases(in: text) { cursorCloudPhases = phases }
+            } else {
+                cursorCloudPhases = [:]
             }
         }
         return cursorRosterRows
@@ -102,18 +112,39 @@ final class DesktopProvider: @unchecked Sendable {
         return roster.snapshot.agents.compactMap(\.row)
     }
 
-    static func cursorRosterSession(_ row: CursorRosterRow, since cutoff: Date, cursorIsOpen: Bool) -> Session? {
+    /// The phase of each cloud agent in the list Cursor saves beside the roster: "starting", "running",
+    /// "ready", "error", "expired" or "archived". The value has the same account line as the roster.
+    static func cursorCloudPhases(in text: String) -> [String: String]? {
+        guard let lineBreak = text.firstIndex(of: "\n"),
+              let list = try? JSONDecoder().decode(CursorCloudList.self, from: Data(text[text.index(after: lineBreak)...].utf8))
+        else { return nil }
+        var phases: [String: String] = [:]
+        for agent in list.agents {
+            if let id = agent.sessionId, let phase = agent.phase { phases[id] = phase }
+        }
+        return phases
+    }
+
+    static func cursorRosterSession(_ row: CursorRosterRow, cloudPhase: String? = nil, since cutoff: Date,
+                                    cursorIsOpen: Bool) -> Session? {
         // Chats from other apps that Cursor lists, such as Claude Code, are read from those apps.
         guard validAgentID(row.sessionId), row.archived != true, row.draft != true, row.parentId == nil,
               row.cloudSubagent != true, row.source != "third_party", let stamp = row.updatedAtMs else { return nil }
         let updatedAt = Date(timeIntervalSince1970: stamp / 1000)
         guard updatedAt >= cutoff else { return nil }
         let isCloud = row.hostId == "cloud"
-        let running = row.runningTurnId != nil && row.runningTurnId != "cloud-parked"
+        let running: Bool
+        switch cloudPhase {
+        // Cursor saves a cloud agent's phase the moment it changes and the roster some seconds later,
+        // so the roster can still call a run idle that has begun, or running that has ended.
+        case "starting", "running": running = true
+        case "ready": running = false
+        default: running = row.status == "running" || (row.runningTurnId != nil && row.runningTurnId != "cloud-parked")
+        }
         let status: SessionStatus
         if row.status == "awaiting-input" {
             status = .needsInput
-        } else if row.status == "running" || running {
+        } else if running {
             // Cursor saves the roster only while it is open, so a closed Cursor's "running" may be long over.
             status = cursorIsOpen ? .working : .unknown
         } else if row.unread == true || row.noTurnRan != true {
@@ -495,6 +526,27 @@ private struct CursorRoster: Decodable {
 
         init(from decoder: Decoder) throws {
             row = try? CursorRosterRow(from: decoder)
+        }
+    }
+}
+
+/// The list of cloud agents Cursor's agents window saves beside its roster.
+private struct CursorCloudList: Decodable {
+    let agents: [Agent]
+
+    /// An agent written in a shape this app does not know has no phase here; the others still count.
+    struct Agent: Decodable {
+        let sessionId: String?
+        let phase: String?
+
+        init(from decoder: Decoder) throws {
+            let values = try? decoder.container(keyedBy: CodingKeys.self)
+            sessionId = try? values?.decode(String.self, forKey: .sessionId)
+            phase = try? values?.decode(String.self, forKey: .phase)
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case sessionId, phase
         }
     }
 }
