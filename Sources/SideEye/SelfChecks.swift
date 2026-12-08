@@ -992,7 +992,8 @@ enum SelfChecks {
     }
 
     /// A detail line has to say more than the chat's title does. And a Cursor cloud chat whose copy on
-    /// this Mac is behind the cloud still names the newest request that copy holds.
+    /// this Mac is behind the cloud still names the newest request that copy holds. A chat that Cursor 3
+    /// keeps in its own store is read from there: what you last asked and what the agent told you.
     private static func checkDetailLines(now: Date) {
         precondition(LocalSummaryEngine.addsNothing(to: "Harbor", "Working on Harbor chat status.")
                      && LocalSummaryEngine.addsNothing(to: "Harbor", "Working on a Harbor chat status list.")
@@ -1024,16 +1025,21 @@ enum SelfChecks {
             user:
             Ship the signup form.
             """
+        // What Cursor 2's index holds for a chat that Cursor 3 has since moved to its own store.
+        let oldCopy = "assistant:\nThe old index says the ferry left.\n\nuser:\nWhen does the ferry leave?"
         createFixtureDatabase(at: storage.appendingPathComponent("state.vscdb"), sql: """
             CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
             INSERT INTO ItemTable VALUES ('glass.lastSignedInAuthId', 'account-1'),
-                ('cloudAgentRepository.agents.account-1', '[{"bcId":"\(agent)","workflowStatus":1,"status":1}]');
+                ('cloudAgentRepository.agents.account-1', '[{"bcId":"\(agent)","workflowStatus":1,"status":1},
+                    {"bcId":"bc-quay-1","workflowStatus":2,"status":2,"filesChanged":3}]');
             """)
         createFixtureDatabase(at: storage.appendingPathComponent("conversation-search.db"), sql: """
             CREATE TABLE conversations (id TEXT, source TEXT, updated_at INTEGER, fts_rowid INTEGER, is_archived INTEGER);
             CREATE TABLE conversation_fts (body TEXT);
             INSERT INTO conversation_fts (rowid, body) VALUES (1, '\(transcript)');
             INSERT INTO conversations VALUES ('\(agent)', 'cloud-cache', \(cachedAt), 1, 0);
+            INSERT INTO conversation_fts (rowid, body) VALUES (2, '\(oldCopy)');
+            INSERT INTO conversations VALUES ('bc-quay-1', 'cloud-cache', \(cachedAt + 600_000), 2, 0);
             """)
 
         func chat(_ status: SessionStatus, lastActivity: Int64) -> Session {
@@ -1054,6 +1060,104 @@ enum SelfChecks {
         precondition(finishedCurrent.latestRequest?.contains("welcome email") == true
                      && finishedCurrent.latestOutcome?.contains("subject lines are drafted") == true,
                      "A copy that has caught up should give the request and the final reply")
+
+        // Cursor 3's store. A cloud agent answers with its message tool, so those messages are the reply.
+        let quay = "bc-quay-1"
+        let ended = Double(cachedAt)
+        func varint(_ value: UInt64) -> [UInt8] {
+            var value = value
+            var bytes: [UInt8] = []
+            repeat {
+                bytes.append(UInt8(value & 0x7f) | (value > 0x7f ? 0x80 : 0))
+                value >>= 7
+            } while value > 0
+            return bytes
+        }
+        func part(_ number: Int, _ bytes: [UInt8]) -> [UInt8] { varint(UInt64(number << 3 | 2)) + varint(UInt64(bytes.count)) + bytes }
+        func part(_ number: Int, _ text: String) -> [UInt8] { part(number, Array(text.utf8)) }
+        func flag(_ number: Int, _ value: UInt64) -> [UInt8] { varint(UInt64(number << 3)) + varint(value) }
+        func says(_ text: String) -> [UInt8] { part(1, part(1, text) + flag(2, 1_796_000_000_000)) }
+        func thinks(_ text: String) -> [UInt8] { part(3, part(1, text) + flag(2, 5)) }
+        func searches(_ text: String) -> [UInt8] { part(2, part(18, part(1, part(1, text))) + part(57, "call-1")) }
+        func sends(_ text: String, asking question: String? = nil) -> [UInt8] {
+            let arguments = part(1, part(1, text)) + (question.map { part(6, part(1, "q1") + part(2, $0)) } ?? [])
+            return part(2, part(55, part(1, arguments) + part(2, part(1, flag(1, 1_796_000_000_000)))) + part(57, "call-2"))
+        }
+        let store = home.appendingPathComponent("Library/Application Support/Cursor/molten/cloud-blobs/account-1", isDirectory: true)
+        var filed: UInt8 = 0
+        func file(_ bytes: [UInt8]) -> [UInt8] {
+            filed += 1
+            let hash = [filed] + [UInt8](repeating: 0xab, count: 31)
+            let name = hash.map { String(format: "%02x", $0) }.joined()
+            let folder = store.appendingPathComponent(String(name.prefix(2)), isDirectory: true)
+            try! files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try! Data(bytes).write(to: folder.appendingPathComponent(name))
+            return hash
+        }
+        func turn(_ request: String, simulated: Bool = false, _ steps: [[UInt8]]) -> [UInt8] {
+            let user = file(part(1, request) + part(2, "message-1") + (simulated ? flag(5, 1) : []) + flag(25, 1_796_000_000_000))
+            return file(part(1, part(1, user) + steps.reduce([]) { $0 + part(2, file($1)) } + part(3, "run-1") + flag(5, 12)))
+        }
+        func number(_ value: Double) -> [UInt8] { withUnsafeBytes(of: value.bitPattern.littleEndian) { Array($0) } }
+        func list(_ turns: [[UInt8]], lastTook: Double, lastEnded: Double) -> [UInt8] {
+            let times = turns.indices.flatMap { number($0 == turns.count - 1 ? lastTook : 1_000) + number($0 == turns.count - 1 ? lastEnded : lastEnded - 600_000) }
+            return number(lastEnded) + withUnsafeBytes(of: UInt32(turns.count).littleEndian) { Array($0) } + turns.flatMap { $0 } + times
+        }
+        let turns = [
+            turn("Book the quay for Saturday.", [says("The harbour office opens at eight.")]),
+            turn("Ask the harbour master about berth nine.",
+                 [thinks("Private planning about berths."), searches("berth nine availability"), sends("Berth nine is free until noon.")]),
+            // Cursor starts a turn of its own when background work ends. The request is still the one before.
+            turn("Background work finished.", simulated: true,
+                 [sends("The mooring fee is twelve pounds.", asking: "Shall I pay it now?"), says("Sent.")]),
+        ]
+        let turnsFile = store.appendingPathComponent("turns", isDirectory: true).appendingPathComponent(quay)
+        try! files.createDirectory(at: turnsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! Data(list(turns, lastTook: 4_000, lastEnded: ended)).write(to: turnsFile)
+
+        let stored = CursorAgentStore.latestTurn(of: quay, home: home)
+        precondition(stored == CursorAgentStore.Turn(
+            request: "Ask the harbour master about berth nine.",
+            messages: ["Berth nine is free until noon.", "The mooring fee is twelve pounds.\nShall I pay it now?", "Sent."],
+            startedAt: ended - 4_000, endedAt: ended),
+            "The store should give the newest request of yours and what the agent told you since, got \(String(describing: stored))")
+        func quayChat(_ status: SessionStatus, lastActivity: Int64) -> Session {
+            Session(id: "cursor:" + quay, source: .cursor, title: "Quay", status: status, updatedAt: now,
+                    route: .url("cursor://anysphere.cursor-deeplink/background-agent?bcId=" + quay),
+                    activityID: String(lastActivity))
+        }
+        let answered = reader.read(quayChat(.ready, lastActivity: cachedAt), includeTranscript: true)
+        precondition(answered.latestRequest == "Ask the harbour master about berth nine."
+                     && answered.latestOutcome == "Berth nine is free until noon.\n\nThe mooring fee is twelve pounds.\nShall I pay it now?\n\nSent."
+                     && answered.activityContext == "Cursor records changes to 3 files.",
+                     "A finished cloud chat should show what the agent said, not that the run finished, got \(answered)")
+        let newerRun = reader.read(quayChat(.ready, lastActivity: cachedAt + 120_000), includeTranscript: true)
+        precondition(newerRun.latestRequest == nil && newerRun.latestOutcome == nil
+                     && newerRun.activityContext == "Cursor reports the cloud run finished. Cursor records changes to 3 files.",
+                     "A stored turn older than the finished run says nothing about it, and the old index is not asked, got \(newerRun)")
+        let running = reader.read(quayChat(.working, lastActivity: cachedAt + 120_000), includeTranscript: true)
+        precondition(running.latestRequest == nil && running.latestOutcome == nil
+                     && running.activityContext == "Cursor records changes to 3 files.",
+                     "During a run the stored turn is the one before, and the run is not called finished, got \(running)")
+        let runningStored = reader.read(quayChat(.working, lastActivity: cachedAt - 4_000), includeTranscript: true)
+        precondition(runningStored.latestRequest == "Ask the harbour master about berth nine."
+                     && runningStored.activityContext == "Cursor records changes to 3 files. Cursor’s latest progress message: Sent."
+                     && runningStored.latestOutcome == nil,
+                     "A stored turn that began with the run is that run, got \(runningStored)")
+        let unread = reader.read(quayChat(.ready, lastActivity: cachedAt), includeTranscript: false)
+        precondition(unread.latestRequest == nil && unread.latestOutcome == nil,
+                     "With previews off no message is read")
+
+        // A list cut short, or one that counts more turns than it holds, is no list: the old index answers.
+        precondition(CursorAgentStore.turnList([]) == nil && CursorAgentStore.turnList(Array(list(turns, lastTook: 1, lastEnded: ended).dropLast())) == nil
+                     && CursorAgentStore.fields([0x0a, 0x7f, 1]).isEmpty && CursorAgentStore.fields([0xff, 0xff, 0xff]).isEmpty
+                     && CursorAgentStore.message(thinks("Private planning.")) == nil && CursorAgentStore.message([]) == nil,
+                     "Broken store files should read as nothing")
+        try! Data(list(turns, lastTook: 4_000, lastEnded: ended).dropLast(3)).write(to: turnsFile)
+        let fromIndex = reader.read(quayChat(.ready, lastActivity: cachedAt), includeTranscript: true)
+        precondition(fromIndex.latestOutcome == "The old index says the ferry left."
+                     && fromIndex.latestRequest == "When does the ferry leave?",
+                     "A chat the store cannot give should still be read from the old index, got \(fromIndex)")
     }
 
     /// Cursor's agents window saves its roster in a Chromium localStorage folder. The reader has to

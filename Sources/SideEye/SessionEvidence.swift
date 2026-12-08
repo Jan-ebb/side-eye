@@ -285,23 +285,29 @@ struct SessionEvidenceReader: Sendable {
         }
 
         var evidence = SessionEvidence()
-        var context: [String] = []
-        // Cursor's installed CloudAgentWorkflowStatus and BackgroundComposerStatus wire enums.
-        if metadata[0] == "3" || metadata[1] == "3" { context.append("Cursor reports the cloud run failed.") }
-        else if metadata[0] == "6" { context.append("Cursor reports the cloud run has not started.") }
-        else if metadata[0] == "7" { context.append("Cursor reports the cloud run is waiting for background work.") }
-        else if metadata[0] == "2", metadata[1] == "2" { context.append("Cursor reports the cloud run finished.") }
-        if let count = metadata[3].flatMap(Int.init), count > 0 {
-            context.append("Cursor records changes to \(count) \(count == 1 ? "file" : "files").")
-        }
-        switch metadata[2] {
-        case "1": evidence.pendingAction = "Review the open pull request."
-        case "2": context.append("A draft pull request exists.")
-        case "3": context.append("The pull request was merged.")
-        case "4": context.append("The pull request was closed.")
-        default: break
-        }
-        if includeTranscript {
+        var progress: String?
+        let expected = session.activityID.flatMap(Int64.init) ?? Int64(session.updatedAt.timeIntervalSince1970 * 1_000)
+        if includeTranscript, let turn = CursorAgentStore.latestTurn(of: id, home: home) {
+            // Cursor 3 keeps the chat in its own store and writes a turn there when the turn ends. So
+            // during a run the newest turn in it is the one before, and says nothing about this run.
+            if session.status == .working {
+                if turn.startedAt >= Double(expected) - 2_000 {
+                    evidence.latestRequest = Self.clean(turn.request, limit: 1250)
+                    progress = Self.clean(turn.messages.last, limit: 500)
+                }
+            } else if turn.endedAt >= Double(expected) - 15_000 {
+                evidence.latestRequest = Self.clean(turn.request, limit: 1250)
+                // The agent's last message is what came of the run. Earlier ones are kept while they fit.
+                var kept: [String] = []
+                var room = 2500
+                for message in turn.messages.reversed() {
+                    guard kept.isEmpty || message.count + 2 <= room else { break }
+                    kept.insert(message, at: 0)
+                    room -= message.count + 2
+                }
+                evidence.latestOutcome = Self.clean(kept.joined(separator: "\n\n"), limit: 2500)
+            }
+        } else if includeTranscript {
             let database = cursorDatabase.deletingLastPathComponent().appendingPathComponent("conversation-search.db")
             // Cursor's transcript index serializes turns newest first, with role headings on their own lines.
             let row = Self.query(database, """
@@ -314,8 +320,6 @@ struct SessionEvidenceReader: Sendable {
                 """, [id], columns: 2)
             if let cachedAt = row[0].flatMap(Int64.init), let body = row[1] {
                 let pair = Self.cursorCloudMessages(body)
-                let expected = session.activityID.flatMap(Int64.init)
-                    ?? Int64(session.updatedAt.timeIntervalSince1970 * 1_000)
                 // Cursor's copy of a cloud chat trails the cloud, often by more than a few seconds. During a
                 // run the newest request in it is still the one being worked on in nearly every case, so it
                 // stands as the request; right after a follow-up it can be one message behind until the copy
@@ -324,14 +328,34 @@ struct SessionEvidenceReader: Sendable {
                 let caughtUp = cachedAt >= expected - 15_000
                 if caughtUp || session.status == .working { evidence.latestRequest = pair.request }
                 if session.status == .working {
-                    if let response = pair.response {
-                        context.append("Cursor’s latest progress message: " + String(response.prefix(500)))
-                    }
+                    progress = pair.response.map { String($0.prefix(500)) }
                 } else if caughtUp {
                     evidence.latestOutcome = pair.response
                 }
             }
         }
+
+        var context: [String] = []
+        // Cursor's installed CloudAgentWorkflowStatus and BackgroundComposerStatus wire enums. Cursor 3
+        // leaves this list as it was, so "finished" is left unsaid during a run, and once the agent's
+        // own last message is at hand, which says more.
+        if metadata[0] == "3" || metadata[1] == "3" { context.append("Cursor reports the cloud run failed.") }
+        else if metadata[0] == "6" { context.append("Cursor reports the cloud run has not started.") }
+        else if metadata[0] == "7" { context.append("Cursor reports the cloud run is waiting for background work.") }
+        else if metadata[0] == "2", metadata[1] == "2", session.status != .working, evidence.latestOutcome == nil {
+            context.append("Cursor reports the cloud run finished.")
+        }
+        if let count = metadata[3].flatMap(Int.init), count > 0 {
+            context.append("Cursor records changes to \(count) \(count == 1 ? "file" : "files").")
+        }
+        switch metadata[2] {
+        case "1": evidence.pendingAction = "Review the open pull request."
+        case "2": context.append("A draft pull request exists.")
+        case "3": context.append("The pull request was merged.")
+        case "4": context.append("The pull request was closed.")
+        default: break
+        }
+        if let progress { context.append("Cursor’s latest progress message: " + progress) }
         evidence.activityContext = context.isEmpty ? nil : context.joined(separator: " ")
         return evidence
     }
