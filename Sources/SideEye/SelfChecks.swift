@@ -1003,6 +1003,29 @@ enum SelfChecks {
                      && !LocalSummaryEngine.addsNothing(to: "Harbor", "Working on Harbor signup copy."),
                      "A line that names the work should be kept")
 
+        // A finished chat's summary is written from its reply alone. Next to the reply, an app's own
+        // report that the turn completed came back as the summary in place of what was done.
+        let reported = SessionEvidence(latestRequest: "Tidy the export sheet.", latestOutcome: "The export sheet spacing is fixed.",
+                                       activityContext: "Codex reports that the latest turn completed.")
+        precondition(LocalSummaryEngine.evidenceFields(status: .ready, title: "Harbor", evidence: reported)
+                        == ["chat title": "Harbor", "latest assistant reply": "The export sheet spacing is fixed."],
+                     "A finished chat with a reply should be summarized from the reply alone")
+        var unanswered = reported
+        unanswered.latestOutcome = nil
+        precondition(LocalSummaryEngine.evidenceFields(status: .ready, title: "Harbor", evidence: unanswered)?["live activity"]
+                        == "Codex reports that the latest turn completed."
+                     && LocalSummaryEngine.evidenceFields(status: .working, title: "Harbor", evidence: reported)
+                        == ["chat title": "Harbor", "latest user request": "Tidy the export sheet.",
+                            "live activity": "Codex reports that the latest turn completed."],
+                     "Without a reply, and during a run, what the app reports is still evidence")
+        var pending = reported
+        pending.pendingAction = "Review the open pull request."
+        precondition(LocalSummaryEngine.evidenceFields(status: .ready, title: "Harbor", evidence: pending)
+                        == ["chat title": "Harbor", "latest assistant reply": "The export sheet spacing is fixed.",
+                            "remaining action, still to do": "Review the open pull request."]
+                     && LocalSummaryEngine.evidenceFields(status: .ready, title: "Harbor", evidence: SessionEvidence()) == nil,
+                     "A remaining action stays beside the reply, and no evidence is no input")
+
         let files = FileManager.default
         let home = files.temporaryDirectory.appendingPathComponent("side-eye-cursor-cloud-" + UUID().uuidString, isDirectory: true)
         let storage = home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage", isDirectory: true)

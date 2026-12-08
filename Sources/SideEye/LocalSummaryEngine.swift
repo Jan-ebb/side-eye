@@ -118,25 +118,33 @@ actor LocalSummaryEngine {
         let pendingClause: String?
     }
 
-    private static func input(status: SessionStatus, title: String, evidence: SessionEvidence) -> Input? {
+    /// What the model is shown, by the name each piece goes under. Once a chat has finished and its
+    /// reply is at hand, the reply is all it gets: next to it, a line such as "Codex reports that the
+    /// latest turn completed" came back as the summary about half the time, in place of what was done.
+    static func evidenceFields(status: SessionStatus, title: String, evidence: SessionEvidence) -> [String: String]? {
         let outcome = status == .working ? nil : clipped(evidence.latestOutcome, limit: 1_600)
-        let request = status == .ready && outcome != nil ? nil : clipped(evidence.latestRequest, limit: 760)
+        let answered = status == .ready && outcome != nil
+        let request = answered ? nil : clipped(evidence.latestRequest, limit: 760)
         let pending = clipped(evidence.pendingAction, limit: 390)
-        let activity = clipped(evidence.activityContext, limit: 580)
-        let displayTitle = clipped(title, limit: 100)
+        let activity = answered ? nil : clipped(evidence.activityContext, limit: 580)
         guard request != nil || outcome != nil || pending != nil || activity != nil else { return nil }
         if status == .ready && outcome == nil && pending == nil && activity == nil { return nil }
-
-        let fields: [String: String] = [
-            "chat title": displayTitle,
+        return [
+            "chat title": clipped(title, limit: 100),
             "latest user request": request,
             "latest assistant reply": outcome,
             "remaining action, still to do": pending,
             "live activity": activity,
         ].compactMapValues { $0 }
-        guard let result = jsonText(fields) else { return nil }
+    }
+
+    private static func input(status: SessionStatus, title: String, evidence: SessionEvidence) -> Input? {
+        guard let fields = evidenceFields(status: status, title: title, evidence: evidence),
+              let result = jsonText(fields) else { return nil }
+        let displayTitle = fields["chat title"]
+        let pending = fields["remaining action, still to do"]
         let completedResult = status == .ready
-            ? outcome.flatMap { jsonText(["chat title": displayTitle, "latest assistant reply": $0].compactMapValues { $0 }) }
+            ? fields["latest assistant reply"].flatMap { jsonText(["chat title": displayTitle, "latest assistant reply": $0].compactMapValues { $0 }) }
             : nil
         return Input(title: displayTitle, json: result, hasPendingAction: pending != nil, completedResult: completedResult,
                      pendingClause: pending.flatMap(pendingClause))
