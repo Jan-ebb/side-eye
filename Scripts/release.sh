@@ -4,8 +4,9 @@
 #
 #   ./Scripts/release.sh
 #
-# The app is signed ad-hoc, with no certificate. People install it with install.sh: an app that
-# arrives through a browser instead is blocked by macOS.
+# The app is signed with Side Eye's own certificate when SIDE_EYE_SIGNING_P12 is set (see
+# Scripts/signing.sh and package.sh), else ad-hoc. Either way it is not notarized, so people install
+# it with install.sh: an app that arrives through a browser instead is blocked by macOS.
 set -euo pipefail
 
 project="$(cd "$(dirname "$0")/.." && pwd)"

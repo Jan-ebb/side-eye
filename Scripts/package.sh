@@ -7,6 +7,10 @@ set -euo pipefail
 #   SIDE_EYE_SUMMARY_MODEL      path to the summary model to bundle (default: none)
 #   SIDE_EYE_LLAMA_SERVER       path to a self-contained llama-server to put inside, so summaries need
 #                               no Homebrew (default: none; Scripts/llama-server.sh builds one)
+#   SIDE_EYE_SIGNING_P12        Side Eye's signing certificate (Scripts/signing.sh), and its password in
+#   SIDE_EYE_SIGNING_PASSWORD   SIDE_EYE_SIGNING_PASSWORD or, as a file, SIDE_EYE_SIGNING_PASSWORD_FILE.
+#                               Without them the app is signed ad-hoc, and macOS takes each build for
+#                               a new app (default: ad-hoc)
 project="$(cd "$(dirname "$0")/.." && pwd)"
 destination="${1:-$project/Side Eye.app}"
 version="$(tr -d '[:space:]' < "$project/VERSION")"
@@ -85,12 +89,41 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
-# Signed ad-hoc, which needs no certificate: Apple silicon runs nothing that is unsigned. A program
-# inside the app is signed before the app that contains it.
-if [[ -e "$app/Contents/Helpers/llama-server" ]]; then
-  /usr/bin/codesign --force --sign - "$app/Contents/Helpers/llama-server"
+# Signed with Side Eye's own certificate when it is given, so every build is the same app to macOS
+# and what a person allowed stays allowed after an update. Otherwise ad-hoc, which needs no
+# certificate: Apple silicon runs nothing that is unsigned. A program inside the app is signed
+# before the app that contains it.
+signing=(--sign -)
+if [[ -n "${SIDE_EYE_SIGNING_P12:-}" ]]; then
+  password="${SIDE_EYE_SIGNING_PASSWORD:-}"
+  if [[ -z "$password" && -n "${SIDE_EYE_SIGNING_PASSWORD_FILE:-}" ]]; then
+    password="$(cat "$SIDE_EYE_SIGNING_PASSWORD_FILE")"
+  fi
+  keychain="$stage/signing.keychain-db"
+  identity="$("$project/Scripts/signing.sh" keychain "$SIDE_EYE_SIGNING_P12" "$password" "$keychain")"
+  # codesign finds a self-signed identity only in a keychain on the search list, so the build's own
+  # keychain joins the list while the app is signed, and the list is put back as it was.
+  searched=()
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line#\"}"
+    searched+=("${line%\"}")
+  done < <(/usr/bin/security list-keychains -d user)
+  restore() {
+    /usr/bin/security list-keychains -d user -s ${searched[@]+"${searched[@]}"}
+    /usr/bin/security delete-keychain "$keychain" 2> /dev/null || true
+    rm -rf "$stage"
+  }
+  trap restore EXIT
+  /usr/bin/security list-keychains -d user -s ${searched[@]+"${searched[@]}"} "$keychain"
+  signing=(--sign "$identity" --keychain "$keychain")
+else
+  echo "Signing ad-hoc: macOS will take this build for a new app" >&2
 fi
-/usr/bin/codesign --force --sign - "$app"
+if [[ -e "$app/Contents/Helpers/llama-server" ]]; then
+  /usr/bin/codesign --force "${signing[@]}" "$app/Contents/Helpers/llama-server"
+fi
+/usr/bin/codesign --force "${signing[@]}" "$app"
 /usr/bin/codesign --verify --strict --deep "$app"
 if [[ -e "$destination" ]]; then rm -rf "$destination"; fi
 mv "$app" "$destination"

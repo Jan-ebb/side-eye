@@ -30,7 +30,19 @@ jobs:
         # The release script builds llama.cpp's server, which needs it.
         run: command -v cmake || brew install cmake
       - name: Build the download
-        run: ./Scripts/release.sh
+        # Signed with Side Eye's own certificate (Scripts/signing.sh), so an update keeps what people
+        # allowed. Without the two secrets the build is signed ad-hoc and the release says so.
+        env:
+          SIGNING_P12_BASE64: ${{ secrets.SIDE_EYE_SIGNING_P12 }}
+          SIDE_EYE_SIGNING_PASSWORD: ${{ secrets.SIDE_EYE_SIGNING_PASSWORD }}
+        run: |
+          if [ -n "$SIGNING_P12_BASE64" ]; then
+            printf '%s' "$SIGNING_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/side-eye-signing.p12"
+            export SIDE_EYE_SIGNING_P12="$RUNNER_TEMP/side-eye-signing.p12"
+          else
+            echo "::warning::No signing certificate: this release is signed ad-hoc"
+          fi
+          ./Scripts/release.sh
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
