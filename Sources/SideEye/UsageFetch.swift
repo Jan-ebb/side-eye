@@ -121,12 +121,15 @@ enum UsageFetch {
                 let subscriptionType: String?
             }
         }
-        guard let stored = try? JSONDecoder().decode(Stored.self, from: data),
-              let token = stored.claudeAiOauth?.accessToken, !token.isEmpty
+        guard let stored = try? JSONDecoder().decode(Stored.self, from: data), let oauth = stored.claudeAiOauth
         else { throw Failure.message("Claude Code is not signed in to a Claude plan on this Mac") }
+        // Started from the Claude app, Claude Code can be handed a sign-in that it keeps in memory,
+        // leaving this item with the plan but an empty token.
+        guard let token = oauth.accessToken, !token.isEmpty
+        else { throw Failure.message("Claude Code keeps no sign-in of its own on this Mac to ask with") }
         return ClaudeCredentials(token: token,
-                                 expiresAt: stored.claudeAiOauth?.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) },
-                                 plan: stored.claudeAiOauth?.subscriptionType.map(UsageStore.planName))
+                                 expiresAt: oauth.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) },
+                                 plan: oauth.subscriptionType.map(UsageStore.planName))
     }
 
     struct ClaudeUsage: Decodable {
@@ -326,11 +329,14 @@ enum UsageFetch {
         let billingCycleEnd: Flexible?
         let planUsage: PlanUsage?
         let spendLimitUsage: SpendLimit?
+        /// Cursor's own one-line status, such as a note that a limit was hit.
+        let displayMessage: String?
 
         struct PlanUsage: Decodable {
-            /// Cents.
+            /// Cents. The total is the included spend plus the free bonus Cursor adds beyond it.
             let totalSpend: Flexible?
             let includedSpend: Flexible?
+            let bonusSpend: Flexible?
             let limit: Flexible?
             let autoPercentUsed: Flexible?
             let apiPercentUsed: Flexible?
@@ -369,7 +375,7 @@ enum UsageFetch {
         let limit = plan?.limit?.value ?? 0
         let spent = plan?.includedSpend?.value ?? plan?.totalSpend?.value
         if let total = plan?.totalPercentUsed?.value ?? (limit > 0 ? spent.map { $0 / limit * 100 } : nil) {
-            report.meters.append(UsageMeter(label: "This billing period", usedPercent: min(100, max(0, total)), resetsAt: resets))
+            report.meters.append(UsageMeter(label: "Included usage", usedPercent: min(100, max(0, total)), resetsAt: resets))
         }
         if let auto = plan?.autoPercentUsed?.value {
             report.meters.append(UsageMeter(label: "Auto", usedPercent: min(100, max(0, auto)), resetsAt: resets))
@@ -377,8 +383,15 @@ enum UsageFetch {
         if let api = plan?.apiPercentUsed?.value {
             report.meters.append(UsageMeter(label: "Other models", usedPercent: min(100, max(0, api)), resetsAt: resets))
         }
-        if limit > 0, let spent {
+        if let bonus = plan?.bonusSpend?.value, bonus > 0, let included = plan?.includedSpend?.value {
+            let total = plan?.totalSpend?.value ?? included + bonus
+            report.credits = "\(dollars(total)) used: \(dollars(included)) included, \(dollars(bonus)) free bonus"
+        } else if limit > 0, let spent {
             report.credits = "\(dollars(spent)) of \(dollars(limit)) included used"
+        }
+        if let message = usage.displayMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !message.isEmpty, message.count <= 80 {
+            report.details.append(message)
         }
         if let spend = usage.spendLimitUsage {
             if let cap = spend.individualLimit?.value, cap > 0 {

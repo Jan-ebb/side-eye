@@ -908,12 +908,19 @@ enum SelfChecks {
              "spendLimitUsage":{"totalSpend":0,"individualLimit":5000,"individualUsed":250,"individualRemaining":4750,"limitType":"user"},
              "enabled":true,"displayMessage":"An invented note"}
             """.utf8))
-        precondition(cursor.meters.map(\.label) == ["This billing period", "Auto", "Other models"]
+        precondition(cursor.meters.map(\.label) == ["Included usage", "Auto", "Other models"]
                      && cursor.meters.map(\.usedPercent) == [61.7, 40.5, 12]
                      && cursor.meters[0].resetsAt.map { abs($0.timeIntervalSince1970 * 1000 - Double(end)) < 1 } == true
                      && cursor.credits == "\(UsageFetch.dollars(1234)) of \(UsageFetch.dollars(2000)) included used"
-                     && cursor.details == ["On-demand: \(UsageFetch.dollars(250)) of \(UsageFetch.dollars(5000))"],
-                     "Cursor's answer should give the billing period, its two pools and on-demand spending")
+                     && cursor.details == ["An invented note", "On-demand: \(UsageFetch.dollars(250)) of \(UsageFetch.dollars(5000))"],
+                     "Cursor's answer should give the billing period, its two pools, its note and on-demand spending")
+        let bonus = try! UsageFetch.cursorReport(Data("""
+            {"billingCycleEnd":"\(end)","planUsage":{"totalSpend":5150,"includedSpend":2000,"bonusSpend":3150,"limit":2000,"totalPercentUsed":12.5},
+             "displayMessage":"An invented limit note"}
+            """.utf8))
+        precondition(bonus.credits == "\(UsageFetch.dollars(5150)) used: \(UsageFetch.dollars(2000)) included, \(UsageFetch.dollars(3150)) free bonus"
+                     && bonus.meters.map(\.usedPercent) == [12.5] && bonus.details == ["An invented limit note"],
+                     "Cursor's free bonus should show beside the included spend: \(String(describing: bonus.credits))")
 
         let status = Data("""
             {"userStatus":{"name":"Invented Person","planStatus":{"planInfo":{"planName":"Fixture Pro","monthlyPromptCredits":500},"availablePromptCredits":420},
