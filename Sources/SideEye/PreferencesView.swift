@@ -221,7 +221,7 @@ struct PreferencesView: View {
         case .claude:
             "Shows your plan’s limits in Usage. Side Eye sends Claude Code’s sign-in from the Keychain to Anthropic, as Claude Code’s /usage does. macOS asks first."
         case .cursor:
-            "Shows this billing period in Usage. Side Eye unlocks Cursor’s saved sign-in with Cursor’s Keychain key and sends it to Cursor’s server. macOS asks first."
+            "Shows this billing period and your credits in Usage. Side Eye unlocks Cursor’s saved sign-in with Cursor’s Keychain key and sends it to Cursor’s server. macOS asks first."
         default:
             "Shows each model’s quota in Usage. Side Eye asks Antigravity on this Mac and contacts nothing else; Antigravity may ask Google."
         }

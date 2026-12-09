@@ -215,6 +215,13 @@ enum UsageFetch {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let data = try await send(request, to: "Cursor", signIn: "Cursor’s sign-in")
         var report = try cursorReport(data)
+        // Credit grants are not part of the period's usage. A second, optional request: if it fails
+        // the usage still shows.
+        var grants = request
+        grants.url = stored.backend.appending(path: "aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants")
+        if let answer = try? await send(grants, to: "Cursor", signIn: "Cursor’s sign-in") {
+            report.credits = cursorCredits(answer, now: now)
+        }
         report.plan = UsageStore.cursorPlan(home: home)
         report.readAt = now
         return Answer(report: report, token: token)
@@ -385,9 +392,9 @@ enum UsageFetch {
         }
         if let bonus = plan?.bonusSpend?.value, bonus > 0, let included = plan?.includedSpend?.value {
             let total = plan?.totalSpend?.value ?? included + bonus
-            report.credits = "\(dollars(total)) used: \(dollars(included)) included, \(dollars(bonus)) free bonus"
+            report.details.append("\(dollars(total)) spent: \(dollars(included)) included, \(dollars(bonus)) free bonus")
         } else if limit > 0, let spent {
-            report.credits = "\(dollars(spent)) of \(dollars(limit)) included used"
+            report.details.append("\(dollars(spent)) of \(dollars(limit)) included spent")
         }
         if let message = usage.displayMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
            !message.isEmpty, message.count <= 80 {
@@ -401,6 +408,29 @@ enum UsageFetch {
             }
         }
         return report
+    }
+
+    /// The credit grants a person or their team was given, such as a promotion: what is left of them
+    /// all and when the first one runs out.
+    static func cursorCredits(_ data: Data, now: Date) -> String? {
+        struct Answer: Decodable {
+            let activeGrants: [Grant]?
+            struct Grant: Decodable {
+                /// Cents.
+                let remainingCents: Flexible?
+                let totalCents: Flexible?
+                let expiresAtMs: Flexible?
+            }
+        }
+        guard let grants = (try? JSONDecoder().decode(Answer.self, from: data))?.activeGrants else { return nil }
+        let total = grants.reduce(0) { $0 + ($1.totalCents?.value ?? 0) }
+        guard total > 0 else { return nil }
+        let left = grants.reduce(0) { $0 + ($1.remainingCents?.value ?? 0) }
+        var text = "\(dollars(left)) of \(dollars(total)) credits left"
+        if let first = grants.compactMap({ $0.expiresAtMs?.value }).filter({ $0 > 0 }).min() {
+            text += ", expire \(UsageStore.timeText(Date(timeIntervalSince1970: first / 1000), now: now))"
+        }
+        return text
     }
 
     static func dollars(_ cents: Double) -> String {

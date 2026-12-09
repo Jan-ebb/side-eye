@@ -911,16 +911,27 @@ enum SelfChecks {
         precondition(cursor.meters.map(\.label) == ["Included usage", "Auto", "Other models"]
                      && cursor.meters.map(\.usedPercent) == [61.7, 40.5, 12]
                      && cursor.meters[0].resetsAt.map { abs($0.timeIntervalSince1970 * 1000 - Double(end)) < 1 } == true
-                     && cursor.credits == "\(UsageFetch.dollars(1234)) of \(UsageFetch.dollars(2000)) included used"
-                     && cursor.details == ["An invented note", "On-demand: \(UsageFetch.dollars(250)) of \(UsageFetch.dollars(5000))"],
+                     && cursor.credits == nil
+                     && cursor.details == ["\(UsageFetch.dollars(1234)) of \(UsageFetch.dollars(2000)) included spent", "An invented note",
+                                           "On-demand: \(UsageFetch.dollars(250)) of \(UsageFetch.dollars(5000))"],
                      "Cursor's answer should give the billing period, its two pools, its note and on-demand spending")
         let bonus = try! UsageFetch.cursorReport(Data("""
             {"billingCycleEnd":"\(end)","planUsage":{"totalSpend":5150,"includedSpend":2000,"bonusSpend":3150,"limit":2000,"totalPercentUsed":12.5},
              "displayMessage":"An invented limit note"}
             """.utf8))
-        precondition(bonus.credits == "\(UsageFetch.dollars(5150)) used: \(UsageFetch.dollars(2000)) included, \(UsageFetch.dollars(3150)) free bonus"
-                     && bonus.meters.map(\.usedPercent) == [12.5] && bonus.details == ["An invented limit note"],
-                     "Cursor's free bonus should show beside the included spend: \(String(describing: bonus.credits))")
+        precondition(bonus.details == ["\(UsageFetch.dollars(5150)) spent: \(UsageFetch.dollars(2000)) included, \(UsageFetch.dollars(3150)) free bonus",
+                                       "An invented limit note"] && bonus.meters.map(\.usedPercent) == [12.5],
+                     "Cursor's free bonus should show beside the included spend: \(bonus.details)")
+        let grantEnd = now.addingTimeInterval(40 * 86_400)
+        let credits = UsageFetch.cursorCredits(Data("""
+            {"activeGrants":[{"grantId":"1","grantType":"promo","remainingCents":"30000","totalCents":"50000","expiresAtMs":"\(Int(grantEnd.timeIntervalSince1970 * 1000))"},
+                             {"grantId":"2","totalCents":"25000"}],
+             "usageLimitPolicyStatus":{"limitType":"user"}}
+            """.utf8), now: now)
+        precondition(credits == "\(UsageFetch.dollars(30000)) of \(UsageFetch.dollars(75000)) credits left, expire \(UsageStore.timeText(grantEnd, now: now))"
+                     && UsageFetch.cursorCredits(Data(#"{"activeGrants":[]}"#.utf8), now: now) == nil
+                     && UsageFetch.cursorCredits(Data(#"{"usageLimitPolicyStatus":{}}"#.utf8), now: now) == nil,
+                     "Cursor's credit grants should add up, a spent grant counting as nothing left: \(String(describing: credits))")
 
         let status = Data("""
             {"userStatus":{"name":"Invented Person","planStatus":{"planInfo":{"planName":"Fixture Pro","monthlyPromptCredits":500},"availablePromptCredits":420},
