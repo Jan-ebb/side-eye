@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SwiftUI
 
@@ -177,8 +178,9 @@ final class OverlayController {
     private var sendingTestKey = false
     var onUndo: (() -> Void)?
     var onShowSettings: (() -> Void)?
-    /// The Usage submenu, made when the three-dots menu opens. Nil leaves Usage out of that menu.
-    var usageMenu: (() -> NSMenu)?
+    /// Show usage was pressed in the Usage tab, for that app.
+    var onShowUsage: ((Source) -> Void)?
+    private var usageWatch: AnyCancellable?
     var onShowSummarySettings: (() -> Void)?
     var onInstallUpdate: (() -> Void)?
 
@@ -220,6 +222,7 @@ final class OverlayController {
                                onHighlightRow: { [weak self] in self?.highlightRow($0) },
                                hideMarked: { [weak self] in _ = self?.actOnMarks(archive: true) },
                                laterMarked: { [weak self] in _ = self?.actOnMarks(archive: false) },
+                               showUsage: { [weak self] in self?.onShowUsage?($0) },
                                pointer: pointer,
                                drawsSurface: false)
         let sidebarContent = HoverHost(rootView: list)
@@ -243,6 +246,13 @@ final class OverlayController {
         store.onRowsChanged = { [weak self] in
             self?.position()
             self?.pruneAttention()
+        }
+        // The Usage tab grows and shrinks as answers arrive. objectWillChange fires before the change.
+        usageWatch = UsageCenter.shared.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.store.filter == .usage else { return }
+                self.position()
+            }
         }
         store.onAttention = { [weak self] in self?.attention($0) }
         let notifications = NotificationCenter.default
@@ -341,6 +351,8 @@ final class OverlayController {
 
     private func beginSearch() {
         setNumberEntry(nil)
+        // Usage lists no chats: a search from there searches the Inbox.
+        if store.filter == .usage { store.setFilter(.all) }
         if !store.isSearching { store.setQuery("") }
         if !keyboardPinned { show(keyboard: true) }
     }
@@ -349,6 +361,13 @@ final class OverlayController {
         setNumberEntry(nil)
         store.setQuery(nil)
         store.setFilter(.archive)
+        show(keyboard: true)
+    }
+
+    func showUsage() {
+        setNumberEntry(nil)
+        store.setQuery(nil)
+        store.setFilter(.usage)
         show(keyboard: true)
     }
 
@@ -703,18 +722,12 @@ final class OverlayController {
         }
         let originalPresent = presentMenu
         var offered: [String] = []
-        var usage: [String] = []
-        presentMenu = { menu, _ in
-            offered = menu.items.map(\.title)
-            usage = menu.items.first?.submenu?.items.map(\.title) ?? []
-        }
+        presentMenu = { menu, _ in offered = menu.items.map(\.title) }
         host.rootView.showMenu()
         try? await Task.sleep(for: .milliseconds(60))
         presentMenu = originalPresent
-        precondition(offered == ["Usage", "Settings", "Check for Updates", "Welcome to Side Eye", "", "Quit Side Eye"],
-                     "The three dots should open a menu that starts with Usage and ends in Quit")
-        precondition(usage.first == "Codex" && usage.contains("Claude Code") && usage.contains("Usage not stored on this Mac"),
-                     "Usage should list each app from the readings it is given: \(usage)")
+        precondition(offered == ["Settings", "Check for Updates", "Welcome to Side Eye", "", "Quit Side Eye"],
+                     "The three dots should open a menu that ends in Quit")
     }
 
     func checkLayoutAndKeyInput() {
@@ -794,9 +807,28 @@ final class OverlayController {
         press("\t", code: 48)
         precondition(store.filter == .later, "Tab should switch to Later")
         press("\t", code: 48)
+        precondition(store.filter == .usage, "Tab should switch to Usage")
+        precondition(abs(sidebar.frame.height - OverlayMetrics.sidebarHeight(for: store)) < 1
+                     && OverlayMetrics.sidebarHeight(for: store) == OverlayMetrics.compactToolbarHeight
+                        + (store.note == nil ? 0 : OverlayMetrics.noteHeight)
+                        + UsageLayout.listHeight(UsageCenter.shared) + OverlayMetrics.footerHeight + 2,
+                     "The sidebar should fit the Usage tab")
+        if let previewDirectory = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_DIRECTORY"] {
+            renderLiveSidebar(to: URL(fileURLWithPath: previewDirectory).appendingPathComponent("live-usage.png"))
+        }
+        // Letters do nothing there, opening no chat; / searches the Inbox.
+        press("e", code: 14)
+        press("1", code: 18)
+        precondition(store.filter == .usage && openedID == "one", "Keys in Usage should act on no chat")
+        press("/", code: 44)
+        precondition(store.filter == .all && store.isSearching, "/ in Usage should search the Inbox")
+        press("\u{1b}", code: 53)
+        press("\t", code: 48, flags: .shift)
+        precondition(store.filter == .usage, "Shift-Tab from the Inbox should go back to Usage")
+        press("\t", code: 48)
         precondition(store.filter == .all, "Tab should switch back to the Inbox")
         press("\t", code: 48, flags: .shift)
-        precondition(store.filter == .later)
+        precondition(store.filter == .usage)
         store.setFilter(.all)
         // ↑ and ↓ step through Favorites in the order the chats were starred.
         let starred = ["three", "one", "two"]
@@ -1520,6 +1552,18 @@ final class OverlayController {
             }
             return true
         }
+        // The Usage tab lists no chats: Tab and Esc work as anywhere, R asks again and / searches the Inbox.
+        if store.filter == .usage, !store.isSearching, event.keyCode != 48, event.keyCode != 53 {
+            switch event.characters?.lowercased() {
+            case "r":
+                if !event.isARepeat { UsageCenter.shared.refreshNow() }
+            case "/":
+                beginSearch()
+            default:
+                break
+            }
+            return true
+        }
         let rows = store.shownRows
         switch event.keyCode {
         case 53:
@@ -1712,15 +1756,10 @@ final class OverlayController {
 
     /// The three dots: what there is beyond the list. Quit is here because Side Eye has no Dock icon, and
     /// its menu bar icon can sit hidden behind a notch or a menu bar manager.
-    static func moreMenu(usage: NSMenu? = nil, settings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
+    static func moreMenu(settings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
                          welcome: @escaping () -> Void, quit: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        if let usage {
-            let item = NSMenuItem(title: "Usage", action: nil, keyEquivalent: "")
-            item.submenu = usage
-            menu.addItem(item)
-        }
         menu.addItem(ClosureMenuItem("Settings", run: settings))
         menu.addItem(ClosureMenuItem("Check for Updates", run: checkForUpdates))
         menu.addItem(ClosureMenuItem("Welcome to Side Eye", run: welcome))
@@ -1730,8 +1769,7 @@ final class OverlayController {
     }
 
     private func showMoreMenu() {
-        let menu = Self.moreMenu(usage: usageMenu?(),
-                                 settings: { [weak self] in self?.onShowSettings?() },
+        let menu = Self.moreMenu(settings: { [weak self] in self?.onShowSettings?() },
                                  checkForUpdates: { [weak self] in self?.onCheckForUpdates?() },
                                  welcome: { [weak self] in self?.onShowWelcome?() },
                                  quit: { [weak self] in self?.onQuit?() })

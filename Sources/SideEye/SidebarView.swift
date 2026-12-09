@@ -137,7 +137,8 @@ enum OverlayMetrics {
             let filters = store.filter == .archive ? 0 : filterHeight
             return headerHeight + filters + list + footerHeight + 2
         }
-        return compactToolbarHeight + (store.note == nil ? 0 : noteHeight) + list + footerHeight + 2
+        let content = store.filter == .usage ? UsageLayout.listHeight(UsageCenter.shared) : list
+        return compactToolbarHeight + (store.note == nil ? 0 : noteHeight) + content + footerHeight + 2
     }
 }
 
@@ -186,6 +187,9 @@ struct OverlayColors {
     var review: Color { color(0x9AD9AB, 0x1E5938) }
     var working: Color { color(0x9AD9F0, 0x145574) }
     var inputBadgeFill: Color { color(0x483420, 0xF8D68D) }
+    /// A quota close to its limit: the bar, and its share in words.
+    var usageWarning: Color { color(0xF2B04E, 0xE08A1E) }
+    var usageWarningText: Color { color(0xF5C577, 0xA85F06) }
     var reviewBadgeFill: Color { color(0x274336, 0xCDEBD4) }
     var workingBadgeFill: Color { color(0x263E50, 0xCBE8F6) }
 
@@ -479,11 +483,14 @@ struct SidebarView: View {
     /// Archive and Later for every marked chat.
     var hideMarked: () -> Void = {}
     var laterMarked: () -> Void = {}
+    /// Show usage in the Usage tab, for one app.
+    var showUsage: (Source) -> Void = { _ in }
     /// Where the pointer is. The sidebar's window feeds it; a view drawn off screen has one that never moves.
     @ObservedObject var pointer = PointerTracker()
     var drawsSurface = true
     var presentation = 0
 
+    @ObservedObject private var usage = UsageCenter.shared
     @State private var hoveredRowID: String?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -497,6 +504,7 @@ struct SidebarView: View {
         browsingArchive || (store.isSearching && store.filter == .all && store.isArchived(row.id))
     }
     private var showsToolbar: Bool { !jumping && !store.isSearching }
+    private var showsUsage: Bool { store.filter == .usage && showsToolbar && store.palette == nil }
 
     var body: some View {
         TimelineView(.everyMinute) { _ in
@@ -543,6 +551,9 @@ struct SidebarView: View {
             }
             if store.palette != nil {
                 EmptyView()
+            } else if showsUsage {
+                UsageView(center: usage, colors: colors, now: now, showUsage: showUsage)
+                    .frame(height: UsageLayout.listHeight(usage))
             } else if items.isEmpty {
                 empty
             } else {
@@ -566,8 +577,14 @@ struct SidebarView: View {
             if drawsSurface { shape.strokeBorder(borderColor).allowsHitTesting(false) }
         }
         .clipShape(shape)
-        .onChange(of: presentation) { hoveredRowID = nil }
-        .onChange(of: store.filter) { hoveredRowID = nil }
+        .onChange(of: presentation) {
+            hoveredRowID = nil
+            if store.filter == .usage { usage.open() }
+        }
+        .onChange(of: store.filter, initial: true) {
+            hoveredRowID = nil
+            if store.filter == .usage { usage.open() }
+        }
         .onChange(of: pointer.region) { old, new in pointerMoved(from: old, to: new) }
         .foregroundStyle(colors.primary)
         .accessibilityElement(children: .contain)
@@ -616,7 +633,7 @@ struct SidebarView: View {
         HStack(spacing: 5) {
             filters
             Spacer(minLength: 0)
-            summaryToggle
+            if store.filter != .usage { summaryToggle }
             moreButton
         }
         .padding(.horizontal, 9)
@@ -753,6 +770,7 @@ struct SidebarView: View {
                 let selected = filter == store.filter
                 // Each tab says how many chats it lists.
                 let count = filter == .all ? store.inboxCount : store.count(for: filter)
+                let countsChats = filter != .usage
                 Button { store.setFilter(filter) } label: {
                     HStack(spacing: 5) {
                         Text(filter.label)
@@ -772,7 +790,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .help(Self.tabHelp(filter))
                 .accessibilityLabel(filter.label)
-                .accessibilityValue("\(count) \(count == 1 ? "chat" : "chats")")
+                .accessibilityValue(countsChats ? "\(count) \(count == 1 ? "chat" : "chats")" : "")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -782,6 +800,7 @@ struct SidebarView: View {
         switch filter {
         case .favorites: "Chats you starred, in the order you added them (Tab)"
         case .later: "Chats you saved for later (Tab)"
+        case .usage: "How much of its quota each agent app has used (Tab)"
         default: "What needs you, what to review and what's running (Tab)"
         }
     }
@@ -1093,6 +1112,7 @@ struct SidebarView: View {
         case .toReview: return "Nothing to review"
         case .later: return "Nothing saved for later"
         case .archive: return store.missingArchiveCount > 0 ? "No archived chats available" : "No archived chats"
+        case .usage: return "No chats in Usage"
         }
     }
 
@@ -1118,6 +1138,7 @@ struct SidebarView: View {
         case .needsInput: return "Questions and approvals will appear here."
         case .toReview: return "Unread updates will appear here."
         case .later: return "Press L on a chat to save it for later."
+        case .usage: return "Press Tab to go back to your chats."
         case .archive:
             return store.missingArchiveCount > 0
                 ? "Older archived chats appear when Side Eye finds them again."
@@ -1173,7 +1194,10 @@ struct SidebarView: View {
                           accessibilityHint: "Slash", action: search)
                     .help("Press / to search, or 0 to jump to a row number")
                 Spacer(minLength: 0)
-                if let selected {
+                if store.filter == .usage {
+                    barButton("Refresh", key: "R", prominent: true, accessibilityHint: "R") { usage.refreshNow() }
+                        .help("Read the apps again, and ask again where an answer is older than a few seconds (R)")
+                } else if let selected {
                     // Only what this list is for: triage in the Inbox and Later, unfavoriting in
                     // Favorites, restoring in Archive. F and the hover star still favorite anywhere.
                     if browsingArchive {

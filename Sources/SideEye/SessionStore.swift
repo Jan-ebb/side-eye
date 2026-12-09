@@ -3,10 +3,12 @@ import Combine
 
 enum SessionFilter: CaseIterable, Hashable {
     case all, favorites, needsInput, toReview, later, archive
+    /// Not chats: how much of its quota each agent app has used.
+    case usage
 
     // Needs you and Review are groups inside the Inbox rather than tabs. The filters stay for
     // the counts the pill and nudges use.
-    static let tabs: [SessionFilter] = [.all, .favorites, .later]
+    static let tabs: [SessionFilter] = [.all, .favorites, .later, .usage]
 
     var label: String {
         switch self {
@@ -16,6 +18,7 @@ enum SessionFilter: CaseIterable, Hashable {
         case .toReview: "Review"
         case .later: "Later"
         case .archive: "Archive"
+        case .usage: "Usage"
         }
     }
 
@@ -24,7 +27,7 @@ enum SessionFilter: CaseIterable, Hashable {
         case .all: true
         case .needsInput: row.session.status == .needsInput
         case .toReview: row.session.status == .ready && row.needsReview
-        case .favorites, .later, .archive: false
+        case .favorites, .later, .archive, .usage: false
         }
     }
 }
@@ -147,6 +150,7 @@ final class SessionStore: ObservableObject {
         if filter == .later { return laterRows.count }
         if filter == .archive { return archiveRows.count }
         if filter == .favorites { return favoriteRows.count }
+        if filter == .usage { return 0 }
         return activeRows.lazy.filter(filter.includes).count
     }
 
@@ -284,6 +288,7 @@ final class SessionStore: ObservableObject {
         case .needsInput, .toReview: scoped = activeRows.filter(filter.includes)
         case .later: scoped = laterRows
         case .archive: scoped = archiveRows
+        case .usage: scoped = []
         }
         return matching(scoped)
     }

@@ -22,6 +22,8 @@ struct UsageReport: Equatable {
     var note: String?
     /// An app whose usage Side Eye can fetch once the person switches that on in Settings.
     var canFetch = false
+    /// Its fetch is off, so the Usage tab offers to switch it on.
+    var offersFetch = false
     /// The app reported that a limit has been reached.
     var limitReached = false
     /// When the app took the reading these numbers come from.
@@ -297,39 +299,26 @@ enum UsageStore {
         return planName(plan)
     }
 
-    // MARK: The menu
+    // MARK: In words
 
-    /// A Usage submenu: for each app, its windows with a bar, then its credits and plan.
-    static func menu(_ reports: [UsageReport], now: Date = Date()) -> NSMenu {
-        let menu = NSMenu(title: "Usage")
-        menu.autoenablesItems = false
-        fill(menu, reports, now: now)
-        return menu
-    }
-
-    /// Replaces the items of `menu`, also while it is open, when a fetch answers.
-    static func fill(_ menu: NSMenu, _ reports: [UsageReport], now: Date = Date()) {
-        menu.removeAllItems()
-        if reports.isEmpty {
-            menu.addItem(info("No agent apps found"))
-            return
-        }
+    /// The Usage tab in plain lines, for `--diagnostics` and the self-checks: each app's name, its
+    /// windows, credits and details, how a fetch stands, then its plan and the time of the reading.
+    static func lines(_ reports: [UsageReport], now: Date = Date()) -> [String] {
+        guard !reports.isEmpty else { return ["No agent apps found"] }
+        var lines: [String] = []
         for report in reports {
-            menu.addItem(NSMenuItem.sectionHeader(title: report.source.name))
-            for meter in report.meters {
-                let item = info(meterText(meter, now: now))
-                item.image = bar(meter.resetsAt.map { $0 < now } == true ? nil : meter.usedPercent)
-                menu.addItem(item)
-            }
-            if report.limitReached { menu.addItem(info("Limit reached")) }
-            if let credits = report.credits { menu.addItem(info(credits)) }
-            for detail in report.details { menu.addItem(info(detail)) }
-            if let note = report.note { menu.addItem(info(note, secondary: true)) }
-            if let note = footnote(report, now: now) { menu.addItem(info(note, secondary: true)) }
-            if !report.hasReading && report.note == nil && report.canFetch {
-                menu.addItem(info("Settings → Apps can fetch it", secondary: true))
+            lines.append(report.source.name)
+            lines += report.meters.map { "  " + meterText($0, now: now) }
+            if report.limitReached { lines.append("  Limit reached") }
+            if let credits = report.credits { lines.append("  " + credits) }
+            lines += report.details.map { "  " + $0 }
+            if let note = report.note { lines.append("  " + note) }
+            if let note = footnote(report, now: now) { lines.append("  " + note) }
+            if report.offersFetch && !report.hasReading && report.note == nil {
+                lines.append("  Show usage: " + UsageFetch.offerDetail(report.source))
             }
         }
+        return lines
     }
 
     static func meterText(_ meter: UsageMeter, now: Date) -> String {
@@ -369,34 +358,6 @@ enum UsageStore {
             format.setLocalizedDateFormatFromTemplate("dMMM")
         }
         return format.string(from: date)
-    }
-
-    static func info(_ title: String, secondary: Bool = false) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        if secondary {
-            item.attributedTitle = NSAttributedString(string: title, attributes: [
-                .foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)])
-        }
-        return item
-    }
-
-    /// A small gauge drawn as a template image, so it takes the menu's text colour. Nil draws an empty one.
-    static func bar(_ percent: Double?) -> NSImage {
-        let size = NSSize(width: 28, height: 6)
-        let image = NSImage(size: size, flipped: false) { rect in
-            let track = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-            NSColor.black.withAlphaComponent(0.22).setFill()
-            track.fill()
-            if let percent, percent > 0 {
-                var filled = rect
-                filled.size.width = max(rect.height, rect.width * min(1, percent / 100))
-                NSColor.black.setFill()
-                NSBezierPath(roundedRect: filled, xRadius: 3, yRadius: 3).fill()
-            }
-            return true
-        }
-        image.isTemplate = true
-        return image
     }
 }
 

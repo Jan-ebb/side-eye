@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CommonCrypto
 import Security
 import SQLite3
@@ -26,6 +27,16 @@ enum UsageFetch {
     }
 
     /// Where each fetch goes, in the words Settings and the menu use.
+    /// What the Usage tab says a fetch would do, under its Show usage button.
+    static func offerDetail(_ source: Source) -> String {
+        switch source {
+        case .claude: "Asks Anthropic with Claude Code’s sign-in"
+        case .cursor: "Asks Cursor with its saved sign-in"
+        case .antigravity: "Asks Antigravity on this Mac, nothing else"
+        default: "Asks \(source.name)"
+        }
+    }
+
     static func destination(_ source: Source) -> String {
         switch source {
         case .claude: "Anthropic"
@@ -687,31 +698,36 @@ enum UsageFetch {
     }
 }
 
-/// Keeps the latest fetched usage, refreshes it, and refills a Usage menu that is open when an answer
-/// arrives. It asks only for apps whose fetch is switched on: when a Usage menu opens and the last answer
-/// is more than a minute old, and every 15 minutes.
+/// What the Usage tab shows, kept current: the readings apps keep on this Mac and the latest fetched
+/// ones. It asks only for apps whose fetch is switched on: when the tab opens and the last answer is
+/// more than a minute old, when you press R, and every 15 minutes.
 @MainActor
-final class UsageCenter {
+final class UsageCenter: ObservableObject {
     static let shared = UsageCenter()
 
-    static let menuInterval: TimeInterval = 60
+    /// The least time between two asks when the tab opens.
+    static let openInterval: TimeInterval = 60
+    /// The least time between two asks when you press R.
+    static let refreshInterval: TimeInterval = 10
     static let backgroundInterval: TimeInterval = 15 * 60
     /// After the server asks Side Eye to wait.
     static let backoff: TimeInterval = 15 * 60
 
     var defaults: UserDefaults? = .standard
     var home = FileManager.default.homeDirectoryForCurrentUser
+    /// The apps, in order, with their latest readings.
+    @Published private(set) var shown: [UsageReport] = []
+    /// Apps Side Eye is asking right now.
+    @Published private(set) var running: Set<Source> = []
+    /// Invented readings for the fixture windows. While set, nothing is read from disk or fetched.
+    var fixture: [UsageReport]? {
+        didSet { if let fixture { shown = fixture } }
+    }
     private var results: [Source: UsageReport] = [:]
     private var tokens: [Source: String] = [:]
     private var lastAttempt: [Source: Date] = [:]
     private var notBefore: [Source: Date] = [:]
-    private var running: Set<Source> = []
-    private var menus: [WeakMenu] = []
     private var timer: Timer?
-
-    private struct WeakMenu {
-        weak var menu: NSMenu?
-    }
 
     func isOn(_ source: Source) -> Bool { UsageFetch.isOn(source, in: defaults) && source.isEnabled(in: defaults) }
 
@@ -728,7 +744,7 @@ final class UsageCenter {
             notBefore[source] = nil
         }
         scheduleTimer()
-        refillMenus()
+        republish()
     }
 
     func start() {
@@ -736,20 +752,31 @@ final class UsageCenter {
         for source in UsageFetch.sources where isOn(source) { refresh(source, force: false) }
     }
 
-    /// A Usage menu with the local readings and the latest fetched ones, refreshed in place.
-    func menu(now: Date = Date()) -> NSMenu {
-        let menu = UsageStore.menu(reports(now: now), now: now)
-        menus = menus.filter { $0.menu != nil } + [WeakMenu(menu: menu)]
-        for source in UsageFetch.sources where isOn(source) { refresh(source, force: false, within: Self.menuInterval) }
-        return menu
+    /// The Usage tab opened: read again what the apps keep, and ask where the last answer is old.
+    func open() {
+        guard fixture == nil else { return }
+        republish()
+        for source in UsageFetch.sources where isOn(source) { refresh(source, force: false, within: Self.openInterval) }
+    }
+
+    /// R in the Usage tab.
+    func refreshNow() {
+        guard fixture == nil else { return }
+        republish()
+        for source in UsageFetch.sources where isOn(source) { refresh(source, force: false, within: Self.refreshInterval) }
     }
 
     func reports(now: Date = Date()) -> [UsageReport] {
         UsageStore.reports(home: home, defaults: defaults, now: now).map { local in
-            guard isOn(local.source) else { return local }
+            guard local.canFetch else { return local }
+            guard isOn(local.source) else {
+                var offer = local
+                offer.offersFetch = true
+                return offer
+            }
             var report = results[local.source] ?? UsageReport(source: local.source, plan: local.plan, canFetch: true)
             if running.contains(local.source) && results[local.source]?.hasReading != true {
-                report.note = "Asking \(UsageFetch.destination(local.source)) now"
+                report.note = "Asking \(UsageFetch.destination(local.source))"
             }
             if report.plan == nil { report.plan = local.plan }
             return report
@@ -763,6 +790,12 @@ final class UsageCenter {
         return reports()
     }
 
+    private func republish() {
+        guard fixture == nil else { return }
+        let current = reports()
+        if current != shown { shown = current }
+    }
+
     private func refresh(_ source: Source, force: Bool, within interval: TimeInterval = 15 * 60) {
         let now = Date()
         guard isOn(source), !running.contains(source) else { return }
@@ -770,6 +803,7 @@ final class UsageCenter {
         if !force, let last = lastAttempt[source], now.timeIntervalSince(last) < interval { return }
         running.insert(source)
         lastAttempt[source] = now
+        republish()
         let token = tokens[source]
         let home = home
         Task.detached(priority: .utility) {
@@ -793,7 +827,10 @@ final class UsageCenter {
     private func finish(_ source: Source, _ outcome: Result<UsageFetch.Answer, UsageFetch.Failure>) {
         running.remove(source)
         // Switched off while it ran: keep nothing.
-        guard isOn(source) else { return }
+        guard isOn(source) else {
+            republish()
+            return
+        }
         switch outcome {
         case .success(let answer):
             results[source] = answer.report
@@ -806,15 +843,7 @@ final class UsageCenter {
             report.note = failure.text
             results[source] = report
         }
-        refillMenus()
-    }
-
-    private func refillMenus() {
-        menus = menus.filter { $0.menu != nil }
-        guard !menus.isEmpty else { return }
-        let now = Date()
-        let current = reports(now: now)
-        for entry in menus { if let menu = entry.menu { UsageStore.fill(menu, current, now: now) } }
+        republish()
     }
 
     private func scheduleTimer() {

@@ -778,7 +778,7 @@ enum SelfChecks {
                      "The hidden main menu should carry the standard app, edit and close shortcuts")
     }
 
-    /// The Usage menu reads each app's own record of its quota from invented files laid out as the apps
+    /// The Usage tab reads each app's own record of its quota from invented files laid out as the apps
     /// write them, and says so plainly for an app that keeps none.
     private static func checkUsage(now: Date) {
         let files = FileManager.default
@@ -851,33 +851,63 @@ enum SelfChecks {
         let center = UsageCenter()
         center.defaults = defaults
         center.home = home
-        precondition(center.reports(now: now) == reports, "With every fetch off, Usage shows only what is on disk")
+        precondition(center.reports(now: now) == reports.map { local in
+            var offer = local
+            offer.offersFetch = local.canFetch
+            return offer
+        }, "With every fetch off, Usage shows only what is on disk, and offers each fetch")
         let settings = PreferencesModel(store: SessionStore(defaults: nil), defaults: defaults)
         precondition(UsageFetch.sources.allSatisfy { settings.usageFetch[$0] == false }, "Settings shows each fetch off at first")
         defaults.set(false, forKey: Source.claude.enabledKey)
         reports = UsageStore.reports(home: home, defaults: defaults, now: now)
         precondition(reports.map(\.source) == [.codex, .cursor, .grok], "A switched-off app should stay out of Usage")
 
-        let menu = UsageStore.menu(reports, now: now)
-        let titles = menu.items.map(\.title)
-        precondition(titles.first == "Codex" && menu.items[0].isSectionHeader
+        let titles = UsageStore.lines(reports, now: now).map { $0.trimmingCharacters(in: .whitespaces) }
+        precondition(titles.first == "Codex"
                      && titles.contains("1,250 credits left")
                      && titles.contains("Pro Plus plan, usage not stored on this Mac")
                      && titles.contains("Fixture Plan, as of " + UsageStore.timeText(now.addingTimeInterval(-120), now: now, saysAt: false))
                      && titles.contains { $0.hasPrefix("5-hour: 23% used, resets at ") }
                      && titles.contains { $0.hasPrefix("Weekly: 37% used, resets ") },
-                     "The menu should list each app's windows, credits and plan: \(titles)")
-        precondition(menu.items.filter { $0.title.contains("used") }.allSatisfy { $0.image != nil && $0.action == nil },
-                     "Each window carries a gauge and does nothing when chosen")
-        precondition(!titles.contains { $0.hasSuffix("…") || $0.contains("·") }, "No dots on menu items")
+                     "Usage should list each app's windows, credits and plan: \(titles)")
+        precondition(!titles.contains { $0.hasSuffix("…") || $0.contains("·") }, "No dots in Usage")
         precondition(UsageStore.meterText(UsageMeter(label: "Weekly", usedPercent: 80, resetsAt: now.addingTimeInterval(-60)), now: now)
                      .hasSuffix("no reading since"), "A window that has reset since the reading should not show the old share")
         precondition(UsageStore.percentText(0.4) == "under 1%" && UsageStore.windowName(minutes: 1_440) == "1-day")
-        precondition(UsageStore.menu([], now: now).items.map(\.title) == ["No agent apps found"])
+        precondition(UsageStore.lines([], now: now) == ["No agent apps found"])
 
-        // Both the menu bar icon and the sidebar's three dots offer it.
-        let more = OverlayController.moreMenu(usage: menu, settings: {}, checkForUpdates: {}, welcome: {}, quit: {})
-        precondition(more.items.first?.title == "Usage" && more.items.first?.submenu === menu)
+        // Usage is the last tab, after the chat lists, and lists no chats of its own.
+        precondition(SessionFilter.tabs.last == .usage && SessionFilter.usage.label == "Usage")
+        // The tab: what each block holds, and that its height is the sum of its parts.
+        let offered = UsageReport(source: .cursor, plan: "Pro plan", canFetch: true, offersFetch: true)
+        precondition(UsageLayout.items(offered, fetching: false) == [.offer]
+                     && UsageLayout.items(UsageReport(source: .claude, canFetch: true), fetching: false) == [.nothing]
+                     && UsageLayout.items(UsageReport(source: .claude, note: "Asking Anthropic", canFetch: true), fetching: true)
+                         == [.note("Asking Anthropic", failed: false)],
+                     "An app with its fetch off offers it; one being asked says so without an error")
+        let codexItems = UsageLayout.items(reports[0], fetching: false)
+        precondition(codexItems.count == reports[0].meters.count + 1
+                     && UsageLayout.blockHeight(reports[0], fetching: false)
+                         == UsageLayout.header + 2 * UsageLayout.bodyPadding
+                            + CGFloat(reports[0].meters.count) * UsageLayout.meter + UsageLayout.line)
+        precondition(UsageLayout.plan(UsageReport(source: .grok, plan: "Grok Bot Plan")) == nil
+                     && UsageLayout.plan(UsageReport(source: .grok, plan: "Grok Bot Heavy")) == "Heavy"
+                     && UsageLayout.plan(UsageReport(source: .claude, plan: "Max plan")) == "Max plan",
+                     "The band should not repeat the app's name in its plan")
+        precondition(UsageLayout.percent(0.4) == "<1%" && UsageLayout.percent(55.6) == "56%" && UsageLayout.percent(0) == "0%")
+        precondition(UsageLayout.age(now.addingTimeInterval(-30), now: now) == "now"
+                     && UsageLayout.age(now.addingTimeInterval(-300), now: now) == "5m"
+                     && UsageLayout.age(now.addingTimeInterval(-7_200), now: now) == "2h")
+        // The fixture windows show invented readings and never read or ask.
+        let fixtureCenter = UsageCenter()
+        fixtureCenter.defaults = defaults
+        fixtureCenter.home = home
+        fixtureCenter.fixture = [offered]
+        fixtureCenter.open()
+        fixtureCenter.refreshNow()
+        precondition(fixtureCenter.shown == [offered] && fixtureCenter.running.isEmpty)
+        precondition(UsageLayout.listHeight(fixtureCenter)
+                     == UsageLayout.blockHeight(offered, fetching: false) + OverlayMetrics.listInset)
         checkUsageFetch(now: now, home: home)
         print("Usage checks passed (Codex windows, model limits and credits, Grok Bot weekly cache, Cursor plan, apps without usage, fetched answers).")
     }
@@ -1012,19 +1042,22 @@ enum SelfChecks {
             .write(to: daemon.appending(path: "hub_54321.json"), atomically: true, encoding: .utf8)
         precondition(UsageFetch.antigravityServer(home: home) == nil, "A server whose process has ended is not asked")
 
-        // A fetch under way, a failure and a switched-off fetch read plainly in the menu.
-        let asking = UsageReport(source: .claude, note: "Asking Anthropic now", canFetch: true)
+        // A fetch under way, a failure and a switched-off fetch read plainly.
+        let asking = UsageReport(source: .claude, note: "Asking Anthropic", canFetch: true)
         var failed = claude
         failed.note = "Anthropic refused Claude Code’s sign-in, open the app to renew it"
-        let off = UsageReport(source: .antigravity, canFetch: true)
-        let titles = UsageStore.menu([asking, failed, off], now: now).items.map(\.title)
-        precondition(titles == ["Claude Code", "Asking Anthropic now",
+        let off = UsageReport(source: .antigravity, canFetch: true, offersFetch: true)
+        let titles = UsageStore.lines([asking, failed, off], now: now).map { $0.trimmingCharacters(in: .whitespaces) }
+        precondition(titles == ["Claude Code", "Asking Anthropic",
                                 "Claude Code", UsageStore.meterText(claude.meters[0], now: now), UsageStore.meterText(claude.meters[1], now: now),
                                 UsageStore.meterText(claude.meters[2], now: now), UsageStore.meterText(claude.meters[3], now: now),
                                 "Extra usage: 25% of the monthly limit", failed.note!,
                                 "As of " + UsageStore.timeText(now, now: now, saysAt: false),
-                                "Antigravity", "Usage not stored on this Mac", "Settings → Apps can fetch it"],
+                                "Antigravity", "Usage not stored on this Mac", "Show usage: " + UsageFetch.offerDetail(.antigravity)],
                      "Fetch states should read plainly: \(titles)")
+        let failedItems = UsageLayout.items(failed, fetching: false)
+        precondition(failedItems.last == .note(failed.note!, failed: true) && failedItems.filter { $0 == .offer }.isEmpty,
+                     "A failed fetch keeps its last numbers and says why they are not newer")
         for source in UsageFetch.sources { precondition(!PreferencesView.usageFetchDetail(source).isEmpty) }
     }
 
@@ -2791,12 +2824,12 @@ enum SelfChecks {
     }
 
     static func diagnoseLiveSources() {
-        // The Usage menu as it would open now: numbers, plans and times, no chat text.
+        // The Usage tab in words as it would open now: numbers, plans and times, no chat text.
         let started = Date()
-        let usage = UsageStore.reports(now: started)
+        let usage = UsageCenter.shared.reports(now: started)
         let usageTime = Date().timeIntervalSince(started)
-        for item in UsageStore.menu(usage, now: started).items {
-            print(item.isSectionHeader ? "Usage, \(item.title):" : "  \(item.title)")
+        for line in UsageStore.lines(usage, now: started) {
+            print(line.hasPrefix(" ") ? line : "Usage, \(line):")
         }
         print(String(format: "Usage read in %.0f ms", usageTime * 1000))
         // Fetches only those switched on in Settings, as the app would; tokens are never printed.
@@ -2806,8 +2839,8 @@ enum SelfChecks {
             Task { @MainActor in
                 let fetchStart = Date()
                 let fetched = await UsageCenter.shared.refreshAll().filter { fetching.contains($0.source) }
-                for item in UsageStore.menu(fetched).items {
-                    print(item.isSectionHeader ? "Fetched usage, \(item.title):" : "  \(item.title)")
+                for line in UsageStore.lines(fetched) {
+                    print(line.hasPrefix(" ") ? line : "Fetched usage, \(line):")
                 }
                 print(String(format: "Fetched in %.1f s", Date().timeIntervalSince(fetchStart)))
             }
