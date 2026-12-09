@@ -36,11 +36,14 @@ struct WelcomeView: View {
     @Environment(\.colorScheme) private var scheme
 
     /// Tall enough to show everything at once: a welcome nobody has to scroll. The offer of summaries
-    /// adds a group, shown only where summaries can run.
-    static func windowSize(offersSummaries: Bool) -> CGSize {
-        CGSize(width: 480, height: offersSummaries ? 800 : 690)
+    /// adds a group, shown only where summaries can run, and Antigravity adds a row where it is in use.
+    static func windowSize(offersSummaries: Bool, offersAntigravityChats: Bool) -> CGSize {
+        CGSize(width: 480, height: (offersSummaries ? 833 : 723) + (offersAntigravityChats ? antigravityRowHeight : 0))
     }
-    private static let apps: [Source] = [.codex, .claude, .cursor, .grok]
+    private static let antigravityRowHeight: CGFloat = 60
+    /// Where an app's option starts: under the app's name, past its icon.
+    private static let optionInset: CGFloat = 13 + 18 + 10
+    private static let apps: [Source] = [.codex, .claude, .cursor, .grok, .antigravity]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -79,6 +82,10 @@ struct WelcomeView: View {
             .padding(.vertical, 14)
         }
         .frame(minWidth: 440, minHeight: 480)
+        // Back from System Settings, the row says whether the permission was given.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshSystemState()
+        }
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(OverlayColors(dark: scheme == .dark).control)
     }
@@ -125,6 +132,10 @@ struct WelcomeView: View {
                         .accessibilityLabel(source.name)
                         .accessibilityValue(status)
                 }
+            }
+            if source == .antigravity, model.offersAntigravityChats {
+                SettingsDivider(inset: Self.optionInset)
+                AntigravityChatRow(model: model, inset: Self.optionInset)
             }
         }
     }

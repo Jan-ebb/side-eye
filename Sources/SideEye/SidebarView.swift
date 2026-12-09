@@ -1106,7 +1106,7 @@ struct SidebarView: View {
         case .all:
             switch store.emptiness {
             case .noApps:
-                return "Side Eye watches Codex, Claude Code, Cursor and Grok Bot. Start a chat in one of them and it appears here."
+                return "Side Eye watches Codex, Claude Code, Cursor, Grok Bot and Antigravity. Start a chat in one of them and it appears here."
             case .noChats:
                 return "Start a chat in one of your agent apps and it appears here within a few seconds."
             case .caughtUp:

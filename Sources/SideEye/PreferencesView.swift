@@ -175,6 +175,12 @@ struct PreferencesView: View {
                 SettingsDivider()
                 sourceRow(.grok)
                 if isOn(.grok) { grokOptions }
+                SettingsDivider()
+                sourceRow(.antigravity)
+                if model.offersAntigravityChats {
+                    SettingsDivider(inset: Self.optionInset)
+                    AntigravityChatRow(model: model, inset: Self.optionInset)
+                }
             }
         }
         .onAppear { if leadingAgentIDs == nil { leadingAgentIDs = store.mainGrokIDs } }
@@ -569,6 +575,31 @@ struct SettingsLabel: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// The offer to open the exact chat in Antigravity, which takes a macOS permission. Settings and the
+/// welcome window show it under Antigravity, and only to someone who has Antigravity switched on.
+struct AntigravityChatRow: View {
+    @ObservedObject var model: PreferencesModel
+    let inset: CGFloat
+
+    var body: some View {
+        SettingsRow(compact: true, inset: inset) {
+            SettingsLabel(title: "Open the exact chat",
+                          detail: model.canOpenAntigravityChat
+                              ? "Return picks the chat in Antigravity’s sidebar for you."
+                              : "Antigravity has no links to its chats. With Accessibility allowed, Return picks the chat in its sidebar for you.")
+        } control: {
+            if model.canOpenAntigravityChat {
+                Text("Allowed")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Allow…", action: model.allowAntigravityChats)
+                    .controlSize(.small)
             }
         }
     }

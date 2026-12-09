@@ -65,6 +65,8 @@ final class PreferencesModel: ObservableObject {
     @Published private(set) var sourceEnabled: [Source: Bool]
     /// Whether each app has left any data on this Mac for Side Eye to read.
     @Published private(set) var sourcePresent: [Source: Bool] = [:]
+    /// Whether macOS lets Side Eye press a chat's row in Antigravity, which is how it opens one there.
+    @Published private(set) var canOpenAntigravityChat = false
     @Published private(set) var hasMultipleDisplays = false
     @Published var unavailableShortcuts: Set<Shortcut> = []
     @Published private(set) var loginItemNotice: String?
@@ -83,6 +85,10 @@ final class PreferencesModel: ObservableObject {
     var newestRelease: @Sendable () async -> AppVersion? = { await UpdateCheck.newest() }
     var currentVersion = AppVersion.current
     var startInstaller: (AppVersion, @escaping @Sendable () -> Void) -> Bool = UpdateInstaller.start(version:failed:)
+    /// Whether macOS has given Side Eye the Accessibility permission, and how to ask for it. Checks
+    /// replace both, so they never put a request on screen.
+    var accessibilityAllowed: () -> Bool = { AntigravityJump.isAllowed }
+    var askForAccessibility: (_ firstTime: Bool) -> Void = AntigravityJump.askForAccess(firstTime:)
     private var isCheckingForUpdate = false
     private var updateTimer: Timer?
 
@@ -108,6 +114,7 @@ final class PreferencesModel: ObservableObject {
         sourcePresent = Dictionary(uniqueKeysWithValues: Source.allCases.map { ($0, $0.hasLocalData) })
         sourceEnabled = Dictionary(uniqueKeysWithValues: Source.allCases.map { ($0, $0.isEnabled(in: defaults)) })
         hasSummaryServer = LocalSummaryEngine.hasServer
+        canOpenAntigravityChat = accessibilityAllowed()
         // A download in progress, or one that just failed, keeps saying so.
         if summaryModel == .missing || summaryModel == .ready {
             summaryModel = summaryModelFile.installed == nil ? .missing : .ready
@@ -293,6 +300,20 @@ final class PreferencesModel: ObservableObject {
         defaults?.set(enabled, forKey: source.enabledKey)
         store.refreshPreferences()
         refreshSources()
+    }
+
+    /// Opening the exact chat in Antigravity takes a macOS permission. Only someone who has Antigravity
+    /// and keeps it switched on is asked about it.
+    var offersAntigravityChats: Bool {
+        sourceEnabled[.antigravity] == true && sourcePresent[.antigravity] == true
+    }
+
+    /// macOS asks once. Later its Privacy settings are the only place to switch Side Eye on.
+    func allowAntigravityChats() {
+        let key = "antigravityAccessAsked"
+        askForAccessibility(defaults?.bool(forKey: key) != true)
+        defaults?.set(true, forKey: key)
+        refreshSystemState()
     }
 
     /// What the last scan found for an app, or why it found nothing. Nil while the app is off.

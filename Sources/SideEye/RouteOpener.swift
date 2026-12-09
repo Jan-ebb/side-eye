@@ -11,6 +11,8 @@ enum RouteOpener {
             return ClaudeProvider.jump(sessionID: sessionID, directory: directory, tty: tty)
         case .claudeBackground(let id, let directory):
             return ClaudeProvider.jumpBackground(id: id, directory: directory)
+        case .antigravity(let chat):
+            return AntigravityJump.open(chat)
         }
     }
 }

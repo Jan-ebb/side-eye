@@ -312,7 +312,7 @@ actor LocalSummaryEngine {
     /// together with the chat's title into a line that reads like a summary and tells you nothing.
     private static let emptyWords: Set<String> = [
         "a", "an", "and", "are", "for", "from", "in", "is", "it", "its", "of", "on", "that", "the", "this", "to", "with",
-        "agent", "agents", "bot", "cached", "chat", "chats", "claude", "cloud", "code", "codex", "context", "conversation",
+        "agent", "agents", "antigravity", "bot", "cached", "chat", "chats", "claude", "cloud", "code", "codex", "context", "conversation",
         "current", "cursor", "earlier", "grok", "latest", "list", "message", "messages", "ongoing", "reply", "request",
         "requests", "run", "session", "status", "task", "tasks", "thread", "update", "updates", "user", "users", "work",
         "working",

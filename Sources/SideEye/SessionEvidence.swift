@@ -31,6 +31,7 @@ struct SessionEvidenceReader: Sendable {
         case .claude: return claude(session, includeTranscript: includeTranscript)
         case .cursor: return cursor(session, includeTranscript: includeTranscript)
         case .grok: return grok(session, includeTranscript: includeTranscript)
+        case .antigravity: return antigravity(session, includeTranscript: includeTranscript)
         }
     }
 
@@ -164,6 +165,8 @@ struct SessionEvidenceReader: Sendable {
         case let .claudeBackground(_, directory):
             sessionIDs = [id]
             folders = [directory]
+        case .antigravity:
+            return evidence
         case .url:
             guard let desktop else { return evidence }
             let active = desktop.cliSessionId ?? desktop.lastAssistantCliSessionId
@@ -297,15 +300,7 @@ struct SessionEvidenceReader: Sendable {
                 }
             } else if turn.endedAt >= Double(expected) - 15_000 {
                 evidence.latestRequest = Self.clean(turn.request, limit: 1250)
-                // The agent's last message is what came of the run. Earlier ones are kept while they fit.
-                var kept: [String] = []
-                var room = 2500
-                for message in turn.messages.reversed() {
-                    guard kept.isEmpty || message.count + 2 <= room else { break }
-                    kept.insert(message, at: 0)
-                    room -= message.count + 2
-                }
-                evidence.latestOutcome = Self.clean(kept.joined(separator: "\n\n"), limit: 2500)
+                evidence.latestOutcome = Self.newest(turn.messages, limit: 2500)
             }
         } else if includeTranscript {
             let database = cursorDatabase.deletingLastPathComponent().appendingPathComponent("conversation-search.db")
@@ -515,6 +510,44 @@ struct SessionEvidenceReader: Sendable {
             }
         }
         return evidence
+    }
+
+    private func antigravity(_ session: Session, includeTranscript: Bool) -> SessionEvidence {
+        guard let id = Self.id(session, prefix: "antigravity:"), AntigravityStore.isChatID(id) else { return SessionEvidence() }
+        var evidence = SessionEvidence()
+        var context: [String] = []
+        if let summary = AntigravityStore.summary(of: id, home: home) {
+            if session.status == .needsInput {
+                evidence.pendingAction = Self.action(summary.question)
+                if evidence.pendingAction == nil { context.append("Antigravity is waiting for you to approve a step or answer it.") }
+            } else if session.status != .working, summary.stoppedOnError {
+                context.append("Antigravity reports that the latest run stopped on an error.")
+            }
+        }
+        if includeTranscript, let turn = AntigravityStore.latestTurn(of: id, home: home) {
+            evidence.latestRequest = Self.clean(turn.request, limit: 1250)
+            if session.status == .working {
+                if let progress = Self.clean(turn.messages.last, limit: 500) {
+                    context.append("Antigravity’s latest progress message: " + progress)
+                }
+            } else {
+                evidence.latestOutcome = Self.newest(turn.messages, limit: 2500)
+            }
+        }
+        evidence.activityContext = context.isEmpty ? nil : context.joined(separator: " ")
+        return evidence
+    }
+
+    /// What came of a turn: the agent's last message, and as many of the ones before it as fit.
+    private static func newest(_ messages: [String], limit: Int) -> String? {
+        var kept: [String] = []
+        var room = limit
+        for message in messages.reversed() {
+            guard kept.isEmpty || message.count + 2 <= room else { break }
+            kept.insert(message, at: 0)
+            room -= message.count + 2
+        }
+        return clean(kept.joined(separator: "\n\n"), limit: limit)
     }
 
     private static func id(_ session: Session, prefix: String) -> String? {

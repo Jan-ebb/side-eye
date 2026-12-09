@@ -1,6 +1,6 @@
 # Side Eye
 
-Side Eye is a macOS menu bar app that puts your agent chats from Codex, Claude Code, Cursor and Grok Bot in one list at the edge of your screen. It shows which agents need you, which have finished and which are still working, and one key takes you to the right chat.
+Side Eye is a macOS menu bar app that puts your agent chats from Codex, Claude Code, Cursor, Grok Bot and Antigravity in one list at the edge of your screen. It shows which agents need you, which have finished and which are still working, and one key takes you to the right chat.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/inbox-dark.png">
@@ -46,7 +46,7 @@ Side Eye has no Dock icon. It lives in the menu bar and as a small pill on the r
 - Hover the pill, or press ⌃⌥Space from any app, to open the sidebar.
 - To quit, click the three dots in the sidebar and choose **Quit Side Eye**. The menu bar icon has it too.
 - Side Eye opens at login from its first launch, so it is back after a restart. Untick **Open Side Eye at login** in the welcome window, or turn off **Open at login** in Settings, to stop that.
-- Side Eye needs no permissions to start. Opening a Claude Code chat that runs in a terminal asks for Automation access so Side Eye can switch to the right tab; macOS may ask again after an update because releases are signed ad-hoc.
+- Side Eye needs no permissions to start. Opening a Claude Code chat that runs in a terminal asks for Automation access so Side Eye can switch to the right tab; macOS may ask again after an update because releases are signed ad-hoc. Opening the exact chat in Antigravity takes Accessibility access, which Side Eye offers only if you use Antigravity and asks for only when you press **Allow…**; the same goes for updates.
 - [Summaries](#summaries) are optional. The welcome window and **Settings → General** offer to download the model for them, Qwen3.5-2B, 1.1 GB, once.
 - If the Inbox is empty, it says why: no supported app was found, or none has a chat yet.
 - **Settings → Apps** shows how many chats the last scan found for each app.
@@ -169,16 +169,19 @@ The exact model and its license are in [the model notes](ModelLicenses/SideEyeSu
 | Claude Code | Live Desktop and terminal sessions, plus available CLI background jobs. Working, waiting, and completion come from the session registry and CLI. | Exact Desktop link or terminal TTY. Terminal switching can require macOS Automation access. Ghostty needs 1.4 or later for TTY lookup. |
 | Cursor | Local agent chats and cloud agents active in the last 48 hours, from the agents window’s saved roster and the editor’s chat list. Status comes from the running, waiting, approval, and unread fields they hold. | Exact local or cloud agent link |
 | Grok Bot | Agent chats active in the last 48 hours. The local roster supplies unread replies and requests for input. | Exact agent link. The roster identifies the agent even when an unread reply is in one of its subthreads. |
+| Antigravity | Chats active in the last 48 hours, from the list Antigravity keeps on disk. The list says which agents are running, which wait for your approval or answer, and which replies you have read. Archived chats, subagents’ chats and side questions stay out, as they do in Antigravity’s own list. | The exact chat once you allow Accessibility; otherwise Antigravity comes to the front. |
 
 Side Eye scans local metadata about every four seconds and keeps archived chats and app settings in local preferences. Changes to apps’ local formats can affect discovery or state reporting.
 
-**Settings → Apps** lists the four apps. Each says how many chats the last scan found, or why it found none.
+**Settings → Apps** lists the five apps. Each says how many chats the last scan found, or why it found none.
 
 - **Codex.** Scheduled automation runs are hidden by default. Turn on **Include scheduled automation runs** to include them in the sidebar, the pill’s count and nudges.
 - **Grok Bot, main agents.** To show only your main agents, choose **Main only** next to **Agents shown** and check as many agents as you like. The choices hold every agent in Grok Bot, including archived ones and ones with no recent chat. An agent you create later is shown by itself unless you turn off **Show new agents automatically**. The sidebar shows a **Main** badge on your marked agents.
 - **Grok Bot, Working.** Grok Bot keeps no running flag on disk, so Side Eye reads the end of each transcript. A chat counts as working while a request waits for its first answer (up to 10 minutes for yours, 15 for one from another agent), for 5 minutes after a short first reply or a progress note such as “The search is running”, and for 20 seconds after any other message, because agents usually send several in a row.
 - **Cursor, agents window.** Cursor 3 keeps the chats of its agents window in a roster, and its cloud agents in a list beside it that says which are running. It saves both only while it is open, and to disk about once a minute at most. Side Eye reads both, so a cloud agent can show as working, or as finished, up to a minute after it is, and a run shorter than that can go by unseen. Cursor 3 writes a cloud agent’s turn to disk when the turn ends, so its summary tells what you asked and what the agent answered once the run is over, and names only the chat while it runs. While Cursor is closed, an agent that was running when it quit shows **Status unavailable**. Chats from other apps that Cursor lists, such as Claude Code, come from those apps.
-- **Read replies.** Grok Bot and Cursor report a reply you have read as read rather than idle, so it stays under Review until you archive it.
+- **Antigravity, opening a chat.** Antigravity has no links to its chats, so Side Eye opens one by pressing its row in Antigravity’s sidebar, which takes the macOS Accessibility permission. Settings → Apps and the welcome window offer **Allow…** under Antigravity, and only when Antigravity is on this Mac and switched on. Without the permission, or for a chat Antigravity does not list in its sidebar, Return brings Antigravity to the front and you pick the chat there. macOS may want the permission again after an update, because releases are signed ad-hoc.
+- **Antigravity, Working.** A chat counts as working while its agent runs or waits on subagents it started. Once Antigravity has quit nothing runs, so a chat it left marked as running shows as finished.
+- **Read replies.** Grok Bot, Cursor and Antigravity report a reply you have read as read rather than idle, so it stays under Review until you archive it.
 
 ## Build and check
 

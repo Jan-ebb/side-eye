@@ -117,6 +117,7 @@ enum SelfChecks {
         checkClosedCodexDatabases(now: now)
         checkDetailLines(now: now)
         checkCursorRoster(now: now)
+        checkAntigravity(now: now)
         checkOpenAtLogin()
         checkSummaryNote(now: now)
         checkUpdates(now: now)
@@ -1398,6 +1399,191 @@ enum SelfChecks {
         return table + footer + [0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb]
     }
 
+    /// Antigravity's list of chats and the steps of each, as its own files hold them.
+    private static func checkAntigravity(now: Date) {
+        func part(_ number: Int, _ bytes: [UInt8]) -> [UInt8] { fixtureVarint(number << 3 | 2) + fixtureVarint(bytes.count) + bytes }
+        func part(_ number: Int, _ text: String) -> [UInt8] { part(number, Array(text.utf8)) }
+        func flag(_ number: Int, _ value: Int) -> [UInt8] { fixtureVarint(number << 3) + fixtureVarint(value) }
+        func time(_ seconds: Double) -> [UInt8] {
+            flag(1, Int(seconds)) + flag(2, Int((seconds - seconds.rounded(.down)) * 1_000_000_000))
+        }
+        func hex(_ bytes: [UInt8]) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
+        let clock = now.timeIntervalSince1970.rounded(.down)
+        // A chat that changed `age` seconds ago, was last written to by you `asked` seconds ago and was
+        // last open `viewed` seconds ago. `run` is Antigravity's run status: 1 idle, 2 running.
+        func summary(_ title: String, age: Double, asked: Double? = nil, viewed: Double? = nil, run: Int = 1,
+                     notes: [UInt8] = [], facts: [UInt8] = [], more: [UInt8] = []) -> [UInt8] {
+            part(1, title) + part(3, time(clock - age)) + flag(5, run) + part(10, time(clock - (asked ?? age + 60)))
+                + part(15, part(1, title) + (viewed.map { part(7, time(clock - $0)) } ?? []) + notes)
+                + part(17, part(6, "root") + facts) + flag(22, 4) + more
+        }
+        func asks(_ question: String) -> [UInt8] { flag(1, 138) + flag(4, 9) + part(154, part(1, part(1, question))) }
+        let ids = (1...17).map { String(format: "0a6f1c2e-0000-4000-8000-%012d", $0) }
+        let parent = ids[0]
+        let rows: [(id: String, summary: [UInt8])] = [
+            (ids[0], summary("Tide table export", age: 600, viewed: 300, facts: part(7, "file:///Users/sample/lighthouse"))),
+            // You renamed this one, and have not had it open since it finished.
+            (ids[1], part(1, "Count the lanterns in the store room") + part(3, time(clock - 500)) + flag(5, 1)
+                + part(10, time(clock - 560)) + part(15, part(1, "Lantern inventory") + part(7, time(clock - 900)))),
+            (ids[2], summary("Buoy repaint plan", age: 20, run: 2)),
+            // The agent itself is idle while the subagents it started still work.
+            (ids[3], summary("Slipway survey", age: 30, more: flag(21, 1) + flag(30, 1))),
+            (ids[4], summary("Ferry timetable", age: 40, run: 2,
+                             more: part(8, part(1, asks("Which season should the timetable cover?")) + flag(2, 6)))),
+            (ids[5], summary("Mooring fees", age: 50, run: 2, more: part(8, part(1, flag(1, 21) + flag(4, 9)) + flag(2, 3)))),
+            // Stopped before the agent said anything.
+            (ids[6], summary("Net repair notes", age: 70, asked: 70)),
+            (ids[7], summary("Old harbour map", age: 80, notes: flag(4, 1))),
+            (ids[8], summary("Survey helper", age: 90, run: 2, facts: part(5, parent) + part(8, part(1, "helper")))),
+            (ids[9], summary("Quick aside", age: 100, more: flag(22, 22))),
+            (ids[10], summary("Morning suggestion", age: 110, notes: part(3, "proactive"))),
+            (ids[11], summary("Winter storage", age: 3 * 86_400)),
+            (ids[12], summary("Stopped run", age: 120, run: 2, more: flag(23, 1))),
+            (ids[13], summary("Chart upload", age: 130, viewed: 10, more: flag(28, 1))),
+            (ids[14], summary("Suggestion taken up", age: 140, notes: part(3, "proactive") + part(3, "proactive_acted"))),
+            (ids[15], summary("Marked for later", age: 150, viewed: 10, notes: flag(8, 1))),
+            ("not-a-chat", summary("Stray row", age: 10)),
+            (ids[16], [0xff, 0xff, 0xff]),
+        ]
+
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent("side-eye-antigravity-" + UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: home) }
+        let root = home.appendingPathComponent(AntigravityStore.folder, isDirectory: true)
+        try! files.createDirectory(at: root.appendingPathComponent("conversations"), withIntermediateDirectories: true)
+        try! files.createDirectory(at: root.appendingPathComponent("daemon"), withIntermediateDirectories: true)
+        let list = root.appendingPathComponent("conversation_summaries.db")
+        func writeList(_ rows: [(id: String, summary: [UInt8])]) {
+            try? files.removeItem(at: list)
+            let values = rows.enumerated().map { "('\($0.element.id)', '\(String(format: "%06d", $0.offset))', X'\(hex($0.element.summary))')" }
+            createFixtureDatabase(at: list, sql: """
+                CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, last_modified_time TEXT, raw_summary BLOB);
+                INSERT INTO conversation_summaries VALUES \(values.joined(separator: ", "));
+                """)
+        }
+        writeList(rows)
+        // The steps of a chat: your message is step 14, the agent's reply 15, a tool 132, a question 138.
+        func writeSteps(_ id: String, _ steps: [(type: Int, status: Int, body: [UInt8])]) {
+            let values = steps.enumerated().map { index, step in
+                "(\(index), \(step.type), \(step.status), X'\(hex(flag(1, step.type) + flag(4, step.status) + step.body))')"
+            }
+            createFixtureDatabase(at: root.appendingPathComponent("conversations/\(id).db"), sql: """
+                CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);
+                INSERT INTO steps VALUES \(values.joined(separator: ", "));
+                """)
+        }
+        func you(_ text: String) -> [UInt8] { part(19, part(2, text) + part(3, part(1, text))) }
+        func agent(_ text: String?) -> [UInt8] { part(20, part(3, "thinking it over") + (text.map { part(1, $0) } ?? [])) }
+        writeSteps(ids[0], [
+            (14, 3, you("List the harbour lights.")), (15, 3, agent("There are four harbour lights.")),
+            (14, 3, you("Export the tide table as CSV.")), (15, 3, agent(nil)), (132, 3, part(140, "tool output")),
+            (15, 3, agent("I read the tide table.")), (15, 5, agent("A reply that was taken back.")),
+            (15, 3, agent("The export is in tides.csv with 365 rows.")),
+        ])
+        writeSteps(ids[2], [(14, 3, part(19, part(3, part(1, "Plan the")) + part(3, part(1, "buoy repaint.")))),
+                            (15, 3, agent("Checking which buoys need paint."))])
+        writeSteps(ids[4], [(14, 3, you("Draft the ferry timetable.")), (138, 9, part(154, part(1, part(1, "Which season should the timetable cover?"))))])
+
+        let suite = "side-eye-antigravity-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing test preferences") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: Source.cursor.enabledKey)
+        defaults.set(false, forKey: Source.grok.enabledKey)
+        let provider = DesktopProvider(home: home, defaults: defaults)
+        let note = root.appendingPathComponent("daemon/hub_1.json")
+        try! Data(#"{"pid":\#(ProcessInfo.processInfo.processIdentifier),"httpPort":1}"#.utf8).write(to: note)
+        var chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        func chat(_ index: Int) -> Session? { chats["antigravity:" + ids[index]] }
+        precondition(Set(chats.keys) == Set([0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15].map { "antigravity:" + ids[$0] }),
+                     "Archived chats, subagents, side questions, untouched suggestions, old chats and unreadable rows stay out, got \(chats.keys.sorted())")
+        let export = chat(0)!
+        precondition(export.source == .antigravity && export.title == "Tide table export" && export.detail == "lighthouse"
+                     && export.status == .ready && export.reviewedBySource == true
+                     && export.updatedAt == Date(timeIntervalSince1970: clock - 600) && export.completedAt == export.updatedAt
+                     && export.route == .antigravity(chat: ids[0]),
+                     "A finished chat you had open since is ready and read, got \(export)")
+        precondition(chat(1)!.title == "Lantern inventory" && chat(1)!.status == .ready && chat(1)!.reviewedBySource == nil,
+                     "The name you gave a chat wins, and a reply you have not opened is unread")
+        precondition(chat(15)!.status == .ready && chat(15)!.reviewedBySource == nil, "A chat you marked unread is unread")
+        precondition(chat(2)!.status == .working && chat(3)!.status == .working,
+                     "A running agent, and one waiting on its subagents, are working")
+        precondition(chat(4)!.status == .needsInput && chat(5)!.status == .needsInput, "A step that waits for you needs you")
+        precondition(chat(6)!.status == .idle && chat(12)!.status == .idle,
+                     "A chat stopped before any reply, and one you ended, are idle")
+
+        let reader = SessionEvidenceReader(home: home)
+        var evidence = reader.read(export, includeTranscript: true)
+        precondition(evidence.latestRequest == "Export the tide table as CSV."
+                     && evidence.latestOutcome == "I read the tide table.\n\nThe export is in tides.csv with 365 rows."
+                     && evidence.pendingAction == nil && evidence.activityContext == nil,
+                     "A finished chat gives your newest message and what the agent said since, got \(evidence)")
+        evidence = reader.read(export, includeTranscript: false)
+        precondition(evidence.latestRequest == nil && evidence.latestOutcome == nil, "With previews off no message is read")
+        evidence = reader.read(chat(2)!, includeTranscript: true)
+        precondition(evidence.latestRequest == "Plan the buoy repaint." && evidence.latestOutcome == nil
+                     && evidence.activityContext == "Antigravity’s latest progress message: Checking which buoys need paint.",
+                     "A running chat gives your message and the agent's newest note, got \(evidence)")
+        evidence = reader.read(chat(4)!, includeTranscript: true)
+        precondition(evidence.pendingAction == "Which season should the timetable cover?"
+                     && evidence.latestRequest == "Draft the ferry timetable." && evidence.activityContext == nil,
+                     "A question the agent waits on is what you have to do, got \(evidence)")
+        evidence = reader.read(chat(5)!, includeTranscript: true)
+        precondition(evidence.pendingAction == nil && evidence.latestRequest == nil
+                     && evidence.activityContext == "Antigravity is waiting for you to approve a step or answer it.",
+                     "A step that waits without a question says so, got \(evidence)")
+        precondition(reader.read(chat(13)!, includeTranscript: true).activityContext == "Antigravity reports that the latest run stopped on an error.")
+        precondition(AntigravityStore.latestTurn(of: "../" + ids[0], home: home) == nil
+                     && AntigravityStore.summary(of: "not-a-chat", home: home) == nil, "Only a chat's own name opens a file")
+
+        // Antigravity has quit: nothing runs, whatever its list was left saying.
+        try! Data(#"{"pid":2147483646}"#.utf8).write(to: note)
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chat(2)!.status == .ready && chat(3)!.status == .ready && chat(4)!.status == .needsInput,
+                     "With Antigravity closed a chat left marked as running is not working")
+
+        // The list changes on disk: the next scan reads it again.
+        writeList([(ids[2], summary("Buoy repaint plan", age: 5, viewed: 1))])
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chats.count == 1 && chat(2)!.status == .ready && chat(2)!.reviewedBySource == true,
+                     "A changed list should be read again, got \(chats.values.map(\.status))")
+        try! files.removeItem(at: list)
+        precondition(provider.scan().isEmpty, "Without Antigravity's list there are no chats")
+        defaults.set(false, forKey: Source.antigravity.enabledKey)
+        writeList(rows)
+        precondition(provider.scan().isEmpty, "Antigravity switched off in Settings is not read")
+
+        // A row in Antigravity's sidebar is a link that ends in its chat's name.
+        func link(_ path: String) -> URL { URL(string: "http://127.0.0.1:61000" + path)! }
+        precondition(AntigravityJump.chat(of: link("/c/" + ids[0])) == ids[0]
+                     && AntigravityJump.chat(of: link("/c/" + ids[0].uppercased())) == ids[0]
+                     && AntigravityJump.chat(of: link("/battle/" + ids[0])) == nil
+                     && AntigravityJump.chat(of: link("/c/not-a-chat")) == nil
+                     && AntigravityJump.chat(of: link("/customizations/installed")) == nil,
+                     "Only a link to a chat names one")
+
+        // Opening the exact chat takes a macOS permission. It is offered only with Antigravity on, and
+        // nothing is requested until someone presses Allow.
+        final class Access: @unchecked Sendable {
+            var allowed = false
+            var requests: [Bool] = []
+        }
+        let access = Access()
+        let settings = PreferencesModel(store: SessionStore(defaults: nil), defaults: defaults)
+        settings.accessibilityAllowed = { access.allowed }
+        settings.askForAccessibility = { access.requests.append($0) }
+        settings.refreshSystemState()
+        precondition(!settings.offersAntigravityChats, "With Antigravity off nobody is asked about the permission")
+        settings.setSource(.antigravity, enabled: true)
+        precondition(settings.offersAntigravityChats == Source.antigravity.hasLocalData,
+                     "The permission is offered where Antigravity is on this Mac and switched on")
+        precondition(access.requests.isEmpty && !settings.canOpenAntigravityChat, "Showing the offer requests nothing")
+        settings.allowAntigravityChats()
+        access.allowed = true
+        settings.allowAntigravityChats()
+        precondition(access.requests == [true, false] && settings.canOpenAntigravityChat,
+                     "macOS asks once; after that its settings are opened, got \(access.requests)")
+    }
+
     private static func fixtureVarint(_ value: Int) -> [UInt8] {
         var value = value
         var bytes: [UInt8] = []
@@ -2376,10 +2562,15 @@ enum SelfChecks {
                             let report = statuses.sorted { $0.key.rawValue < $1.key.rawValue }
                                 .map { "\($0.key.rawValue)=\($0.value)" }.joined(separator: ", ")
                             let routes = group.filter { session in
-                                if case .url(let url) = session.route, let address = URL(string: url) {
+                                switch session.route {
+                                case .url(let url):
+                                    guard let address = URL(string: url) else { return true }
                                     return NSWorkspace.shared.urlForApplication(toOpen: address) != nil
+                                case .antigravity:
+                                    return NSWorkspace.shared.urlForApplication(withBundleIdentifier: AntigravityStore.bundleID) != nil
+                                case .claude, .claudeBackground:
+                                    return true
                                 }
-                                return true
                             }
                             let count = group.filter { $0.stateSummary != nil }.count
                             let generated = summaries.generatedCount(in: group)

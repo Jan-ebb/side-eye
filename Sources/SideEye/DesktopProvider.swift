@@ -16,6 +16,8 @@ final class DesktopProvider: @unchecked Sendable {
     private var cursorRosterStamp: [String] = []
     private var cursorRosterRows: [CursorRosterRow] = []
     private var cursorCloudPhases: [String: String] = [:]
+    private var antigravityStamp: [FileStamp?] = []
+    private var antigravityChats: [AntigravityStore.Chat] = []
     private let cursorIsOpen: @Sendable () -> Bool
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard,
@@ -34,7 +36,44 @@ final class DesktopProvider: @unchecked Sendable {
         let cursor = Source.cursor.isEnabled(in: defaults) ? cursorSessions(since: cutoff) : []
         let grok = Source.grok.isEnabled(in: defaults) ? grokSessions(since: cutoff) : []
         if !Source.grok.isEnabled(in: defaults) { grokAgents = [] }
-        return cursor + grok
+        let antigravity = Source.antigravity.isEnabled(in: defaults) ? antigravitySessions(since: cutoff) : []
+        return cursor + grok + antigravity
+    }
+
+    private func antigravitySessions(since cutoff: Date) -> [Session] {
+        // Antigravity writes its list, or the log beside it, whenever a chat changes.
+        let list = home.appending(path: AntigravityStore.folder + "/conversation_summaries.db")
+        let stamp = [FileStamp(url: list), FileStamp(url: URL(fileURLWithPath: list.path + "-wal"))]
+        if stamp != antigravityStamp {
+            if stamp[0] == nil {
+                antigravityChats = []
+                antigravityStamp = stamp
+            } else if let chats = AntigravityStore.chats(home: home) {
+                // A list that cannot be read this time keeps the last one on show and is tried again.
+                antigravityChats = chats
+                antigravityStamp = stamp
+            }
+        }
+        let recent = antigravityChats.filter {
+            $0.summary.isListed && Date(timeIntervalSince1970: $0.summary.modifiedAt) >= cutoff
+        }
+        guard !recent.isEmpty else { return [] }
+        let open = AntigravityStore.isOpen(home: home)
+        return recent.map { chat in
+            let summary = chat.summary
+            let status = summary.status(open: open)
+            let updatedAt = Date(timeIntervalSince1970: summary.modifiedAt)
+            return Session(
+                id: "antigravity:\(chat.id)", source: .antigravity,
+                title: Self.displayTitle(summary.title, fallback: "Antigravity chat"),
+                detail: summary.folder ?? "",
+                status: status, updatedAt: updatedAt,
+                route: .antigravity(chat: chat.id),
+                // Antigravity knows whether you had the chat open since, so a read reply stays in Review without a dot.
+                reviewedBySource: status == .ready && !summary.isUnread ? true : nil,
+                completedAt: status == .ready ? updatedAt : nil
+            )
+        }
     }
 
     private func cursorSessions(since cutoff: Date) -> [Session] {

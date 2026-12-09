@@ -1,7 +1,7 @@
 import Foundation
 
 enum Source: String, Codable, CaseIterable, Sendable {
-    case codex, claude, cursor, grok
+    case codex, claude, cursor, grok, antigravity
 
     var name: String {
         switch self {
@@ -9,6 +9,7 @@ enum Source: String, Codable, CaseIterable, Sendable {
         case .claude: "Claude Code"
         case .cursor: "Cursor"
         case .grok: "Grok Bot"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -18,6 +19,7 @@ enum Source: String, Codable, CaseIterable, Sendable {
         case .claude: "asterisk"
         case .cursor: "cursorarrow"
         case .grok: "bolt"
+        case .antigravity: "sparkle"
         }
     }
 
@@ -31,6 +33,7 @@ enum Source: String, Codable, CaseIterable, Sendable {
         case .claude: folders = [home.appending(path: ".claude"), support.appending(path: "Claude/claude-code-sessions")]
         case .cursor: folders = [support.appending(path: "Cursor")]
         case .grok: folders = [support.appending(path: "Grok Bot")]
+        case .antigravity: folders = [home.appending(path: AntigravityStore.folder)]
         }
         return folders.contains { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -61,6 +64,8 @@ enum Route: Codable, Hashable, Sendable {
     case url(String)
     case claude(sessionID: String, directory: String, tty: String?)
     case claudeBackground(id: String, directory: String)
+    /// Antigravity has no link to a chat: see `AntigravityJump`.
+    case antigravity(chat: String)
 }
 
 struct Session: Identifiable, Codable, Equatable, Sendable {

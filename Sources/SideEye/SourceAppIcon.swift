@@ -36,12 +36,14 @@ struct SourceAppIcon: View {
         let claude = workspace.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop")
         let cursor = workspace.urlForApplication(withBundleIdentifier: "com.todesktop.230313mzl4w4u92")
         let grok = workspace.urlForApplication(withBundleIdentifier: "com.anysphere.sand")
+        let antigravity = workspace.urlForApplication(withBundleIdentifier: AntigravityStore.bundleID)
         let grokApp = grok?.lastPathComponent == "Grok Bot.app" ? grok : URL(fileURLWithPath: "/Applications/Grok Bot.app")
         return [
             .codex: codexIcon(at: codex),
             .claude: Icon(light: appIcon(at: claude)),
             .cursor: Icon(light: appIcon(at: cursor)),
             .grok: Icon(light: appIcon(at: grokApp)),
+            .antigravity: Icon(light: appIcon(at: antigravity)),
         ]
     }()
 
