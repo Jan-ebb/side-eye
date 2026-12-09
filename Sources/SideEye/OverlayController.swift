@@ -177,6 +177,8 @@ final class OverlayController {
     private var sendingTestKey = false
     var onUndo: (() -> Void)?
     var onShowSettings: (() -> Void)?
+    /// Each app's quota usage, read when the three-dots menu opens. Nil leaves Usage out of that menu.
+    var usageReports: (() -> [UsageReport])?
     var onShowSummarySettings: (() -> Void)?
     var onInstallUpdate: (() -> Void)?
 
@@ -701,12 +703,18 @@ final class OverlayController {
         }
         let originalPresent = presentMenu
         var offered: [String] = []
-        presentMenu = { menu, _ in offered = menu.items.map(\.title) }
+        var usage: [String] = []
+        presentMenu = { menu, _ in
+            offered = menu.items.map(\.title)
+            usage = menu.items.first?.submenu?.items.map(\.title) ?? []
+        }
         host.rootView.showMenu()
         try? await Task.sleep(for: .milliseconds(60))
         presentMenu = originalPresent
-        precondition(offered == ["Settings", "Check for Updates", "Welcome to Side Eye", "", "Quit Side Eye"],
-                     "The three dots should open a menu that ends in Quit")
+        precondition(offered == ["Usage", "Settings", "Check for Updates", "Welcome to Side Eye", "", "Quit Side Eye"],
+                     "The three dots should open a menu that starts with Usage and ends in Quit")
+        precondition(usage.first == "Codex" && usage.contains("Claude Code") && usage.contains("Usage not stored on this Mac"),
+                     "Usage should list each app from the readings it is given: \(usage)")
     }
 
     func checkLayoutAndKeyInput() {
@@ -1704,10 +1712,15 @@ final class OverlayController {
 
     /// The three dots: what there is beyond the list. Quit is here because Side Eye has no Dock icon, and
     /// its menu bar icon can sit hidden behind a notch or a menu bar manager.
-    static func moreMenu(settings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
+    static func moreMenu(usage: NSMenu? = nil, settings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
                          welcome: @escaping () -> Void, quit: @escaping () -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        if let usage {
+            let item = NSMenuItem(title: "Usage", action: nil, keyEquivalent: "")
+            item.submenu = usage
+            menu.addItem(item)
+        }
         menu.addItem(ClosureMenuItem("Settings", run: settings))
         menu.addItem(ClosureMenuItem("Check for Updates", run: checkForUpdates))
         menu.addItem(ClosureMenuItem("Welcome to Side Eye", run: welcome))
@@ -1717,7 +1730,8 @@ final class OverlayController {
     }
 
     private func showMoreMenu() {
-        let menu = Self.moreMenu(settings: { [weak self] in self?.onShowSettings?() },
+        let menu = Self.moreMenu(usage: usageReports.map { UsageStore.menu($0()) },
+                                 settings: { [weak self] in self?.onShowSettings?() },
                                  checkForUpdates: { [weak self] in self?.onCheckForUpdates?() },
                                  welcome: { [weak self] in self?.onShowWelcome?() },
                                  quit: { [weak self] in self?.onQuit?() })

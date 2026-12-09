@@ -124,6 +124,7 @@ enum SelfChecks {
         checkMarks(now: now)
         checkPointerTracker(now: now)
         checkMoreMenu()
+        checkUsage(now: now)
         checkIdleCost()
         checkSummaryModelDownload()
         checkFirstLaunch()
@@ -775,6 +776,101 @@ enum SelfChecks {
             .filter { !$0.isSeparatorItem }.map(\.keyEquivalent)
         precondition(keys == [",", "q", "z", "z", "x", "c", "v", "a", "w"],
                      "The hidden main menu should carry the standard app, edit and close shortcuts")
+    }
+
+    /// The Usage menu reads each app's own record of its quota from invented files laid out as the apps
+    /// write them, and says so plainly for an app that keeps none.
+    private static func checkUsage(now: Date) {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent("side-eye-usage-" + UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: home) }
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func line(_ minutesAgo: Double, _ limits: String, type: String = "token_count") -> String {
+            #"{"timestamp":"\#(stamp.string(from: now.addingTimeInterval(-minutesAgo * 60)))","type":"event_msg","payload":{"type":"\#(type)","info":null,"rate_limits":\#(limits)}}"#
+        }
+        let fiveHour = now.addingTimeInterval(2 * 3_600).timeIntervalSince1970
+        let week = now.addingTimeInterval(3 * 86_400).timeIntervalSince1970
+        let older = #"{"limit_id":"codex","limit_name":null,"primary":{"used_percent":10.0,"window_minutes":300,"resets_at":\#(fiveHour)},"secondary":{"used_percent":30.0,"window_minutes":10080,"resets_at":\#(week)},"credits":null,"plan_type":"plus"}"#
+        let newer = #"{"limit_id":"codex","limit_name":null,"primary":{"used_percent":22.5,"window_minutes":300,"resets_at":\#(fiveHour)},"secondary":{"used_percent":41.0,"window_minutes":10080,"resets_at":\#(week)},"credits":{"has_credits":true,"unlimited":false,"balance":"1250.75"},"individual_limit":null,"spend_control_reached":null,"plan_type":"pro","rate_limit_reached_type":null}"#
+        let model = #"{"limit_id":"codex_lark","limit_name":"Lark","primary":{"used_percent":5.0,"window_minutes":10080,"resets_at":\#(week)},"secondary":null,"credits":null,"plan_type":"pro"}"#
+        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: now)
+        let today = home.appending(path: String(format: ".codex/sessions/%04d/%02d/%02d", parts.year!, parts.month!, parts.day!))
+        try! files.createDirectory(at: today, withIntermediateDirectories: true)
+        // A chat that quotes the field name is not a snapshot, and the newest snapshot of each limit wins.
+        let log = [line(50, older), line(30, model), line(20, newer),
+                   #"{"timestamp":"\#(stamp.string(from: now))","type":"response_item","payload":{"type":"message","text":"what does \"rate_limits\" mean"}}"#]
+        try! log.joined(separator: "\n").write(to: today.appending(path: "rollout-fixture-a.jsonl"), atomically: true, encoding: .utf8)
+        try! line(40, older).write(to: today.appending(path: "rollout-fixture-b.jsonl"), atomically: true, encoding: .utf8)
+
+        let codex = UsageStore.codex(home: home, now: now)
+        precondition(codex.plan == "Pro" && codex.credits == "1,250 credits left"
+                     && codex.readAt.map { abs($0.timeIntervalSince(now.addingTimeInterval(-1_200))) < 1 } == true,
+                     "Codex usage should come from its newest snapshot")
+        precondition(codex.meters.map(\.label) == ["5-hour", "Weekly", "Lark weekly"]
+                     && codex.meters.map(\.usedPercent) == [22.5, 41, 5]
+                     && codex.meters[0].resetsAt.map { abs($0.timeIntervalSince1970 - fiveHour) < 1 } == true,
+                     "Codex should show both windows and the limit one model has of its own")
+
+        // Grok Bot names each persisted slice by the Base32 of its key, with the account percent-encoded.
+        let grok = home.appending(path: "Library/Application Support/Grok Bot/sand-client-persistence")
+        try! files.createDirectory(at: grok, withIntermediateDirectories: true)
+        let account = "fixture@example.com/1"
+        try! #"{"schemaVersion":1,"value":"\#(account)"}"#.write(
+            to: grok.appending(path: DesktopProvider.grokBlobName("sand.client.slice.client-meta.account-slot")),
+            atomically: true, encoding: .utf8)
+        let encoded = account.addingPercentEncoding(withAllowedCharacters: DesktopProvider.componentCharacters)!
+        let resetMs = Int(now.addingTimeInterval(5 * 86_400).timeIntervalSince1970 * 1000)
+        let readMs = Int(now.addingTimeInterval(-120).timeIntervalSince1970 * 1000)
+        try! #"{"schemaVersion":3,"value":{"kind":"present","reading":{"usage":{"percentUsed":37.4,"nextResetMs":\#(resetMs),"isSandTrial":false,"onDemand":null,"grokPlanLabel":"Fixture Plan"},"readAtMs":\#(readMs)},"expiresAtMs":\#(resetMs)}}"#.write(
+            to: grok.appending(path: DesktopProvider.grokBlobName("sand.client.slice.account.\(encoded).weekly-usage.cache")),
+            atomically: true, encoding: .utf8)
+        let grokReport = UsageStore.grok(home: home)
+        precondition(grokReport.plan == "Fixture Plan" && grokReport.meters.map(\.label) == ["Weekly"]
+                     && grokReport.meters.first?.usedPercent == 37.4 && grokReport.credits == nil,
+                     "Grok Bot usage should come from its weekly cache")
+
+        let cursor = home.appending(path: "Library/Application Support/Cursor/User/globalStorage")
+        try! files.createDirectory(at: cursor, withIntermediateDirectories: true)
+        createFixtureDatabase(at: cursor.appending(path: "state.vscdb"), sql: """
+            CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+            INSERT INTO ItemTable VALUES ('cursorAuth/stripeMembershipType', 'pro_plus');
+            """)
+        try! files.createDirectory(at: home.appending(path: ".claude"), withIntermediateDirectories: true)
+
+        // Every app found and switched on gets a section; Antigravity has no folder here, so none.
+        let suite = "side-eye.usage-check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { discard(defaults, suite: suite) }
+        var reports = UsageStore.reports(home: home, defaults: defaults, now: now)
+        precondition(reports.map(\.source) == [.codex, .claude, .cursor, .grok])
+        precondition(reports[1] == UsageReport(source: .claude) && reports[2].plan == "Pro Plus" && !reports[2].hasReading,
+                     "An app that keeps no usage on this Mac should say so, not guess")
+        defaults.set(false, forKey: Source.claude.enabledKey)
+        reports = UsageStore.reports(home: home, defaults: defaults, now: now)
+        precondition(reports.map(\.source) == [.codex, .cursor, .grok], "A switched-off app should stay out of Usage")
+
+        let menu = UsageStore.menu(reports, now: now)
+        let titles = menu.items.map(\.title)
+        precondition(titles.first == "Codex" && menu.items[0].isSectionHeader
+                     && titles.contains("1,250 credits left")
+                     && titles.contains("Pro Plus plan, usage not stored on this Mac")
+                     && titles.contains("Fixture Plan, as of " + UsageStore.timeText(now.addingTimeInterval(-120), now: now, saysAt: false))
+                     && titles.contains { $0.hasPrefix("5-hour: 23% used, resets at ") }
+                     && titles.contains { $0.hasPrefix("Weekly: 37% used, resets ") },
+                     "The menu should list each app's windows, credits and plan: \(titles)")
+        precondition(menu.items.filter { $0.title.contains("used") }.allSatisfy { $0.image != nil && $0.action == nil },
+                     "Each window carries a gauge and does nothing when chosen")
+        precondition(!titles.contains { $0.hasSuffix("…") || $0.contains("·") }, "No dots on menu items")
+        precondition(UsageStore.meterText(UsageMeter(label: "Weekly", usedPercent: 80, resetsAt: now.addingTimeInterval(-60)), now: now)
+                     .hasSuffix("no reading since"), "A window that has reset since the reading should not show the old share")
+        precondition(UsageStore.percentText(0.4) == "under 1%" && UsageStore.windowName(minutes: 1_440) == "1-day")
+        precondition(UsageStore.menu([], now: now).items.map(\.title) == ["No agent apps found"])
+
+        // Both the menu bar icon and the sidebar's three dots offer it.
+        let more = OverlayController.moreMenu(usage: menu, settings: {}, checkForUpdates: {}, welcome: {}, quit: {})
+        precondition(more.items.first?.title == "Usage" && more.items.first?.submenu === menu)
+        print("Usage checks passed (Codex windows, model limits and credits, Grok Bot weekly cache, Cursor plan, apps without usage).")
     }
 
     /// What Side Eye does while nobody is looking has to stay close to nothing. The Working mark turns
@@ -2540,6 +2636,14 @@ enum SelfChecks {
     }
 
     static func diagnoseLiveSources() {
+        // The Usage menu as it would open now: numbers, plans and times, no chat text.
+        let started = Date()
+        let usage = UsageStore.reports(now: started)
+        let usageTime = Date().timeIntervalSince(started)
+        for item in UsageStore.menu(usage, now: started).items {
+            print(item.isSectionHeader ? "Usage, \(item.title):" : "  \(item.title)")
+        }
+        print(String(format: "Usage read in %.0f ms", usageTime * 1000))
         let codex = CodexProvider()
         let claude = ClaudeProvider()
         let desktop = DesktopProvider()

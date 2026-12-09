@@ -53,7 +53,7 @@ Side Eye has no Dock icon. It lives in the menu bar and as a small pill on the r
 
 ## Privacy
 
-Side Eye reads each app’s local files on your Mac to list its chats. None of that leaves your Mac: Side Eye has no account and collects no analytics. It goes online for two things only. Once a day it asks GitHub which release is the newest, a request that carries nothing about you or your chats and that you can [turn off](#updates). And it downloads the summary model, only when you press **Install**. Summaries then run on that model on your Mac through a private socket, so no chat text leaves it.
+Side Eye reads each app’s local files on your Mac to list its chats and to show its [usage](#usage). None of that leaves your Mac: Side Eye has no account and collects no analytics. It goes online for two things only. Once a day it asks GitHub which release is the newest, a request that carries nothing about you or your chats and that you can [turn off](#updates). And it downloads the summary model, only when you press **Install**. Summaries then run on that model on your Mac through a private socket, so no chat text leaves it.
 
 ## The sidebar
 
@@ -63,7 +63,7 @@ The sidebar has three lists: **Inbox**, **Favorites** and **Later**. Each tab sh
 
 It opens with one line per chat. Press **D** or use the preview button to add a preview under every chat: its latest [summary](#summaries), or where it runs until a summary exists. Press **D** again to hide them all. Side Eye remembers your choice.
 
-Open Settings from the three dots in the sidebar or from the Side Eye menu bar icon. Both menus also have **Quit Side Eye**.
+Open Settings from the three dots in the sidebar or from the Side Eye menu bar icon. Both menus also have **Usage** and **Quit Side Eye**.
 
 ### Statuses
 
@@ -147,6 +147,22 @@ These work from any app. If another app already uses one, **Settings → Shortcu
 
 To give a chat Side Eye does not find a row of its own, choose **Add chat link…** from the menu bar icon and paste the chat’s share or deep link.
 
+## Usage
+
+**Usage**, in the menu bar icon’s menu and in the three dots in the sidebar, shows how much of its quota each agent app you use has spent. It reads the numbers each app already keeps on your Mac, when you open the menu, and asks no server for them. An app you switched off in **Settings → Apps** is left out.
+
+| App | What Usage shows | Where it comes from |
+| --- | --- | --- |
+| Codex | The 5-hour and weekly windows, each with how much is used and when it resets; a limit of its own for one model, by that model’s name; the credits balance; the plan. | The rate-limit reading Codex writes into its session log after each turn, in `~/.codex/sessions`. |
+| Grok Bot | The weekly allowance, how much is used and when it resets; a prepaid balance if there is one; the plan. | The weekly reading Grok Bot keeps among its saved data, in `~/Library/Application Support/Grok Bot`. |
+| Cursor | The plan only. | Cursor’s settings database. Cursor keeps no usage numbers on disk. |
+| Claude Code | Nothing yet. | Claude Code keeps no current usage on disk. |
+| Antigravity | Nothing yet. | Antigravity keeps no current usage on disk. |
+
+- **How fresh it is.** Each app’s section ends with the plan and the time of the reading. Codex writes a reading only when it answers, so its numbers are as of your last Codex turn. Grok Bot refreshes its own reading while it is open.
+- **A window that has reset since.** If a window’s reset time has passed since the reading, the line says it reset and that there is no reading since, rather than showing the old share.
+- **Apps without numbers** say **Usage not stored on this Mac**. Side Eye does not estimate.
+
 ## Summaries
 
 With summaries on, Side Eye writes one sentence per chat about the latest request, the result and any next action. It shows in previews, on hover and in nudges. Summaries are optional and off until you ask for them.
@@ -198,7 +214,7 @@ To check a build, run:
 
 - `--self-test` runs the logic checks on sample chats and prints what passed.
 - `--ui-check` opens the sidebar with sample chats and checks its layout and keys. Run it with the main app closed so it can register the same shortcuts. Add `--pointer-check` to test the real global shortcut and pointer hover, which briefly moves the pointer. `--settings-check` and `--welcome-check` open those two windows without touching your settings.
-- `--diagnostics` scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
+- `--diagnostics` first prints the Usage menu as it would open now: percentages, reset times and plans, no chat text. Then it scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
 
 A copy you build yourself has no llama.cpp server inside and uses Homebrew’s (`brew install llama.cpp`). To put one in, install cmake, run `./Scripts/llama-server.sh /tmp/llama-server` and set `SIDE_EYE_LLAMA_SERVER=/tmp/llama-server` when running the packaging script. That script fetches llama.cpp at a pinned commit and builds its server with nothing left to load from Homebrew. `./Scripts/release.sh` does both steps. To build a copy with the model inside as well, set `SIDE_EYE_SUMMARY_MODEL` to the verified GGUF file.
 

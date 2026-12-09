@@ -15,7 +15,7 @@ private protocol FrontTaking {
 extension NSApplication: FrontTaking {}
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let store = SessionStore(defaults: fixtureMode ? nil : .standard)
     private let defaults = UserDefaults.standard
     private lazy var preferences = PreferencesModel(store: store, defaults: fixtureMode ? nil : .standard)
@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkeys: Hotkeys?
     private var statusItem: NSStatusItem?
     private var wakeToken: NSObjectProtocol?
+    private var usageItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--self-test") {
@@ -71,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onArchiveRead = { [weak self] in self?.archiveRead() }
         overlay.onUndo = { [weak self] in self?.undoHide() }
         overlay.onShowSettings = { [weak self] in self?.showSettings() }
+        overlay.usageReports = { Self.usageReports() }
         overlay.onShowSummarySettings = { [weak self] in
             self?.preferences.selection = .general
             self?.showSettings()
@@ -130,10 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let entries: [(String, Selector, String)] = [
+        let entries: [(String, Selector?, String)] = [
             ("Show chats", #selector(showSessions), ""),
             ("Show Archive", #selector(showArchive), ""),
             ("Add chat link…", #selector(addSessionLink), ""),
+            ("Usage", nil, ""),
             ("Settings", #selector(showSettings), ","),
             ("Check for Updates", #selector(checkForUpdates), ""),
             ("Welcome to Side Eye", #selector(showWelcome), ""),
@@ -142,12 +145,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
             menu.addItem(item)
+            if action == nil {
+                // Filled in each time the menu opens, from what the apps have written since.
+                item.submenu = NSMenu(title: title)
+                usageItem = item
+            }
         }
+        menu.delegate = self
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Side Eye", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
         return menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        usageItem?.submenu = UsageStore.menu(Self.usageReports())
+    }
+
+    /// The live readings, or invented ones in the fixture modes, which never read the person's files.
+    private static func usageReports(now: Date = Date()) -> [UsageReport] {
+        guard fixtureMode else { return UsageStore.reports(now: now) }
+        return [
+            UsageReport(source: .codex, plan: "Pro", meters: [
+                UsageMeter(label: "5-hour", usedPercent: 18, resetsAt: now.addingTimeInterval(2 * 3600)),
+                UsageMeter(label: "Weekly", usedPercent: 46, resetsAt: now.addingTimeInterval(4 * 86400)),
+            ], credits: "1,250 credits left", readAt: now.addingTimeInterval(-300)),
+            UsageReport(source: .claude),
+            UsageReport(source: .grok, plan: "Grok Bot Plan", meters: [
+                UsageMeter(label: "Weekly", usedPercent: 72, resetsAt: now.addingTimeInterval(3 * 86400)),
+            ], readAt: now.addingTimeInterval(-60)),
+        ]
     }
 
     @objc private func showSettings() {
