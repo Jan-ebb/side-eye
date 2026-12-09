@@ -171,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UsageReport(source: .grok, plan: "Grok Bot Plan", meters: [
                 UsageMeter(label: "Weekly", usedPercent: 0.4, resetsAt: now.addingTimeInterval(6 * 86400)),
             ], readAt: now.addingTimeInterval(-7200)),
+            UsageReport(source: .antigravity, plan: "Fixture Pro plan", meters: [
+                UsageMeter(label: "Lark Models 5-hour", usedPercent: 98.3, resetsAt: now.addingTimeInterval(2 * 3600)),
+                UsageMeter(label: "Lark Models weekly", usedPercent: 26, resetsAt: now.addingTimeInterval(6 * 86400)),
+            ], credits: "0 AI credits", canFetch: true, readAt: now),
         ]
     }
 

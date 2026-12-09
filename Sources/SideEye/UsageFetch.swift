@@ -705,8 +705,9 @@ enum UsageFetch {
 final class UsageCenter: ObservableObject {
     static let shared = UsageCenter()
 
-    /// The least time between two asks when the tab opens.
-    static let openInterval: TimeInterval = 60
+    /// The least time between two asks when the tab opens. Antigravity answers from this Mac, at no
+    /// cost to anyone, so it is asked again sooner.
+    static func openInterval(_ source: Source) -> TimeInterval { source == .antigravity ? 10 : 60 }
     /// The least time between two asks when you press R.
     static let refreshInterval: TimeInterval = 10
     static let backgroundInterval: TimeInterval = 15 * 60
@@ -756,7 +757,7 @@ final class UsageCenter: ObservableObject {
     func open() {
         guard fixture == nil else { return }
         republish()
-        for source in UsageFetch.sources where isOn(source) { refresh(source, force: false, within: Self.openInterval) }
+        for source in UsageFetch.sources where isOn(source) { refresh(source, force: false, within: Self.openInterval(source)) }
     }
 
     /// R in the Usage tab.

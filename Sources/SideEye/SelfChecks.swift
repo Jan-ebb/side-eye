@@ -894,6 +894,8 @@ enum SelfChecks {
                      && UsageLayout.plan(UsageReport(source: .grok, plan: "Grok Bot Heavy")) == "Heavy"
                      && UsageLayout.plan(UsageReport(source: .claude, plan: "Max plan")) == "Max plan",
                      "The band should not repeat the app's name in its plan")
+        precondition(UsageLayout.left(98.3) == "2% left" && UsageLayout.left(100) == "0% left"
+                     && UsageCenter.openInterval(.antigravity) < UsageCenter.openInterval(.claude))
         precondition(UsageLayout.percent(0.4) == "<1%" && UsageLayout.percent(55.6) == "56%" && UsageLayout.percent(0) == "0%")
         precondition(UsageLayout.age(now.addingTimeInterval(-30), now: now) == "now"
                      && UsageLayout.age(now.addingTimeInterval(-300), now: now) == "5m"

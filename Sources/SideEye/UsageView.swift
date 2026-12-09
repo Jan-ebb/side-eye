@@ -64,6 +64,11 @@ enum UsageLayout {
         return "\(Int(value.rounded()))%"
     }
 
+    /// What is left of a window, as the apps that count down say it.
+    static func left(_ used: Double) -> String {
+        "\(percent(max(0, 100 - used))) left"
+    }
+
     /// When a window starts again, in the words the sidebar uses for times.
     static func resetText(_ date: Date, now: Date) -> String {
         "Resets " + UsageStore.timeText(date, now: now)
@@ -259,10 +264,24 @@ private struct UsageBlock: View {
                         .foregroundStyle(colors.tertiary)
                         .lineLimit(1)
                 }
-                Text(lapsed ? "–" : UsageLayout.percent(share))
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(warn ? colors.usageWarningText : colors.primary)
-                    .frame(minWidth: 36, alignment: .trailing)
+                // "used" in words: Antigravity, for one, shows what is left, and a bare 98% beside its 2%
+                // reads as a disagreement.
+                Group {
+                    if lapsed {
+                        Text("–")
+                    } else {
+                        Text(UsageLayout.percent(share))
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(warn ? colors.usageWarningText : colors.primary)
+                        + Text(" used")
+                            .font(.system(size: 12))
+                            .foregroundStyle(colors.secondary)
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .help(lapsed ? "Reset since this reading" : UsageLayout.left(share))
             }
             UsageBar(share: share, fill: warn ? colors.usageWarning : colors.secondary, track: colors.divider)
         }
