@@ -53,7 +53,13 @@ Side Eye has no Dock icon. It lives in the menu bar and as a small pill on the r
 
 ## Privacy
 
-Side Eye reads each app’s local files on your Mac to list its chats and to show its [usage](#usage). None of that leaves your Mac: Side Eye has no account and collects no analytics. It goes online for two things only. Once a day it asks GitHub which release is the newest, a request that carries nothing about you or your chats and that you can [turn off](#updates). And it downloads the summary model, only when you press **Install**. Summaries then run on that model on your Mac through a private socket, so no chat text leaves it.
+Side Eye reads each app’s local files on your Mac to list its chats and to show its [usage](#usage). None of that leaves your Mac: Side Eye has no account and collects no analytics. By itself it goes online for two things only. Once a day it asks GitHub which release is the newest, a request that carries nothing about you or your chats and that you can [turn off](#updates). And it downloads the summary model, only when you press **Install**. Summaries then run on that model on your Mac through a private socket, so no chat text leaves it.
+
+Three more requests happen only if you switch them on, each with its own **Show usage** switch under **Settings → Apps**. All three are off until you turn them on, and turning one off stops it and forgets what it fetched. Each asks when a Usage menu opens and its last answer is over a minute old, and every 15 minutes while it is on. None sends chat text, and no token is ever written to disk or to a log.
+
+- **Claude Code.** Side Eye reads Claude Code’s sign-in from the macOS Keychain item `Claude Code-credentials`; macOS asks you before it allows that. It sends that sign-in, and nothing else about you, in one request to `https://api.anthropic.com/api/oauth/usage`, the address Claude Code’s own `/usage` reads. Anthropic answers with your plan’s usage. The sign-in stays in Side Eye’s memory until you quit or switch the fetch off, and is read again only if Anthropic refuses it.
+- **Cursor.** Cursor keeps its sign-in in its settings database, encrypted with a key in the Keychain item `Cursor Safe Storage`; macOS asks you before Side Eye can read that key. Side Eye decrypts the sign-in in memory and sends it in one request to Cursor’s server, `https://api2.cursor.sh` or whichever Cursor server Cursor itself saved, asking for the current billing period’s usage. The key is not kept; the sign-in stays in memory as for Claude Code.
+- **Antigravity.** Side Eye asks Antigravity’s own server, which runs on your Mac at `127.0.0.1`, for your plan and quota, with the local token Antigravity writes for its window in `~/.gemini/antigravity/daemon`. Side Eye itself contacts nothing outside your Mac for this. Antigravity answers from what it last heard from Google, and may ask Google for your plan as it does for its own window.
 
 ## The sidebar
 
@@ -149,19 +155,20 @@ To give a chat Side Eye does not find a row of its own, choose **Add chat link�
 
 ## Usage
 
-**Usage**, in the menu bar icon’s menu and in the three dots in the sidebar, shows how much of its quota each agent app you use has spent. It reads the numbers each app already keeps on your Mac, when you open the menu, and asks no server for them. An app you switched off in **Settings → Apps** is left out.
+**Usage**, in the menu bar icon’s menu and in the three dots in the sidebar, shows how much of its quota each agent app you use has spent. It reads the numbers each app already keeps on your Mac when you open the menu. For Claude Code, Cursor and Antigravity, which keep none, it can ask instead, once you switch on **Show usage** for that app under **Settings → Apps**; [Privacy](#privacy) says exactly what each sends where. An app you switched off in **Settings → Apps** is left out.
 
 | App | What Usage shows | Where it comes from |
 | --- | --- | --- |
 | Codex | The 5-hour and weekly windows, each with how much is used and when it resets; a limit of its own for one model, by that model’s name; the credits balance; the plan. | The rate-limit reading Codex writes into its session log after each turn, in `~/.codex/sessions`. |
 | Grok Bot | The weekly allowance, how much is used and when it resets; a prepaid balance if there is one; the plan. | The weekly reading Grok Bot keeps among its saved data, in `~/Library/Application Support/Grok Bot`. |
-| Cursor | The plan only. | Cursor’s settings database. Cursor keeps no usage numbers on disk. |
-| Claude Code | Nothing yet. | Claude Code keeps no current usage on disk. |
-| Antigravity | Nothing yet. | Antigravity keeps no current usage on disk. |
+| Cursor | The plan. With **Show usage** on: the current billing period, how much is used and when it ends; the Auto and other-model pools; included spending; an on-demand limit if you have one. | Cursor’s settings database for the plan. Usage comes from Cursor’s server. |
+| Claude Code | With **Show usage** on: the 5-hour and weekly windows, the Opus and Sonnet weekly limits and any other model’s own limit, each with how much is used and when it resets; extra usage if it is on; the plan. | Anthropic’s usage address, the same one Claude Code’s `/usage` reads. Claude Code keeps no current usage on disk. |
+| Antigravity | With **Show usage** on: the 5-hour and weekly windows of each model group, such as Gemini models and other models, each with how much is used and when it resets; Google AI credits; the plan. | Antigravity’s own server on your Mac, from the quota panel it shows in its window. |
 
 - **How fresh it is.** Each app’s section ends with the plan and the time of the reading. Codex writes a reading only when it answers, so its numbers are as of your last Codex turn. Grok Bot refreshes its own reading while it is open.
 - **A window that has reset since.** If a window’s reset time has passed since the reading, the line says it reset and that there is no reading since, rather than showing the old share.
-- **Apps without numbers** say **Usage not stored on this Mac**. Side Eye does not estimate.
+- **Apps without numbers** say **Usage not stored on this Mac**, and for the three that can fetch it, that Settings → Apps can. Side Eye does not estimate.
+- **While a fetch runs** the app says so, for example **Asking Anthropic now**. **If it fails**, the reason replaces it in plain words, such as no internet connection, Antigravity not running, or a sign-in the server refused, and the last numbers stay with their time.
 
 ## Summaries
 
@@ -214,7 +221,7 @@ To check a build, run:
 
 - `--self-test` runs the logic checks on sample chats and prints what passed.
 - `--ui-check` opens the sidebar with sample chats and checks its layout and keys. Run it with the main app closed so it can register the same shortcuts. Add `--pointer-check` to test the real global shortcut and pointer hover, which briefly moves the pointer. `--settings-check` and `--welcome-check` open those two windows without touching your settings.
-- `--diagnostics` first prints the Usage menu as it would open now: percentages, reset times and plans, no chat text. Then it scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
+- `--diagnostics` first prints the Usage menu as it would open now: percentages, reset times and plans, no chat text. It fetches only for apps whose **Show usage** is on, and never prints a token. Then it scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
 
 A copy you build yourself has no llama.cpp server inside and uses Homebrew’s (`brew install llama.cpp`). To put one in, install cmake, run `./Scripts/llama-server.sh /tmp/llama-server` and set `SIDE_EYE_LLAMA_SERVER=/tmp/llama-server` when running the packaging script. That script fetches llama.cpp at a pinned commit and builds its server with nothing left to load from Homebrew. `./Scripts/release.sh` does both steps. To build a copy with the model inside as well, set `SIDE_EYE_SUMMARY_MODEL` to the verified GGUF file.
 

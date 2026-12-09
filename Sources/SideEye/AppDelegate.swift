@@ -72,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.onArchiveRead = { [weak self] in self?.archiveRead() }
         overlay.onUndo = { [weak self] in self?.undoHide() }
         overlay.onShowSettings = { [weak self] in self?.showSettings() }
-        overlay.usageReports = { Self.usageReports() }
+        overlay.usageMenu = { Self.usageMenu() }
         overlay.onShowSummarySettings = { [weak self] in
             self?.preferences.selection = .general
             self?.showSettings()
@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
         self.scanner = scanner
         scanner.start()
+        UsageCenter.shared.start()
         showWelcomeOnFirstRun()
         preferences.startUpdateChecks()
         wakeToken = NSWorkspace.shared.notificationCenter.addObserver(
@@ -161,22 +162,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem?.menu else { return }
-        usageItem?.submenu = UsageStore.menu(Self.usageReports())
+        usageItem?.submenu = Self.usageMenu()
     }
 
-    /// The live readings, or invented ones in the fixture modes, which never read the person's files.
-    private static func usageReports(now: Date = Date()) -> [UsageReport] {
-        guard fixtureMode else { return UsageStore.reports(now: now) }
-        return [
+    /// The live readings, or invented ones in the fixture modes, which never read the person's files
+    /// and never fetch.
+    private static func usageMenu(now: Date = Date()) -> NSMenu {
+        guard fixtureMode else { return UsageCenter.shared.menu(now: now) }
+        return UsageStore.menu([
             UsageReport(source: .codex, plan: "Pro", meters: [
                 UsageMeter(label: "5-hour", usedPercent: 18, resetsAt: now.addingTimeInterval(2 * 3600)),
                 UsageMeter(label: "Weekly", usedPercent: 46, resetsAt: now.addingTimeInterval(4 * 86400)),
             ], credits: "1,250 credits left", readAt: now.addingTimeInterval(-300)),
-            UsageReport(source: .claude),
+            UsageReport(source: .claude, canFetch: true),
             UsageReport(source: .grok, plan: "Grok Bot Plan", meters: [
                 UsageMeter(label: "Weekly", usedPercent: 72, resetsAt: now.addingTimeInterval(3 * 86400)),
             ], readAt: now.addingTimeInterval(-60)),
-        ]
+        ], now: now)
     }
 
     @objc private func showSettings() {
@@ -275,7 +277,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     route: .url("https://example.com")),
         ])
         preferences.selection = .sources
+        // In memory only: the fixture never reads a token or sends a request.
+        for source in UsageFetch.sources { preferences.setUsageFetch(source, enabled: source == .claude) }
         showSettings()
+        // With a preview folder, a picture of the Apps pane once it has drawn.
+        guard let folder = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_DIRECTORY"] else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let view = self?.preferencesWindow?.contentView,
+                  let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: folder).appendingPathComponent("settings-apps.png"))
+        }
     }
 
     private func useShortcut(_ shortcut: Shortcut) {

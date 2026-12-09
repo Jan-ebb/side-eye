@@ -170,8 +170,10 @@ struct PreferencesView: View {
                 }
                 SettingsDivider()
                 sourceRow(.claude)
+                usageToggle(.claude)
                 SettingsDivider()
                 sourceRow(.cursor)
+                usageToggle(.cursor)
                 SettingsDivider()
                 sourceRow(.grok)
                 if isOn(.grok) { grokOptions }
@@ -181,6 +183,7 @@ struct PreferencesView: View {
                     SettingsDivider(inset: Self.optionInset)
                     AntigravityChatRow(model: model, inset: Self.optionInset)
                 }
+                usageToggle(.antigravity)
             }
         }
         .onAppear { if leadingAgentIDs == nil { leadingAgentIDs = store.mainGrokIDs } }
@@ -210,6 +213,28 @@ struct PreferencesView: View {
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
         .help("Look for chats again now. Side Eye also scans by itself every few seconds.")
+    }
+
+    /// What a usage fetch sends where, in the words of the README's Privacy section.
+    static func usageFetchDetail(_ source: Source) -> String {
+        switch source {
+        case .claude:
+            "Shows your plan’s limits in Usage. Side Eye sends Claude Code’s sign-in from the Keychain to Anthropic, as Claude Code’s /usage does. macOS asks first."
+        case .cursor:
+            "Shows this billing period in Usage. Side Eye unlocks Cursor’s saved sign-in with Cursor’s Keychain key and sends it to Cursor’s server. macOS asks first."
+        default:
+            "Shows each model’s quota in Usage. Side Eye asks Antigravity on this Mac and contacts nothing else; Antigravity may ask Google."
+        }
+    }
+
+    @ViewBuilder
+    private func usageToggle(_ source: Source) -> some View {
+        if isOn(source) {
+            SettingsDivider(inset: Self.optionInset)
+            settingToggle("Show usage", detail: Self.usageFetchDetail(source), inset: Self.optionInset, compact: true,
+                          value: Binding(get: { model.usageFetch[source] ?? false },
+                                         set: { model.setUsageFetch(source, enabled: $0) }))
+        }
     }
 
     /// Options of one app sit under its row, starting where its name starts.

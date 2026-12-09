@@ -65,6 +65,8 @@ final class PreferencesModel: ObservableObject {
     @Published private(set) var sourceEnabled: [Source: Bool]
     /// Whether each app has left any data on this Mac for Side Eye to read.
     @Published private(set) var sourcePresent: [Source: Bool] = [:]
+    /// Whether Side Eye asks each of Claude Code, Cursor and Antigravity for its usage. Off until switched on.
+    @Published private(set) var usageFetch: [Source: Bool] = [:]
     /// Whether macOS lets Side Eye press a chat's row in Antigravity, which is how it opens one there.
     @Published private(set) var canOpenAntigravityChat = false
     @Published private(set) var hasMultipleDisplays = false
@@ -104,6 +106,7 @@ final class PreferencesModel: ObservableObject {
         localPreviewsEnabled = defaults?.bool(forKey: SessionSummaryProvider.preferenceKey) ?? false
         updateChecksEnabled = defaults?.object(forKey: Self.updateChecksKey) as? Bool ?? true
         sourceEnabled = Dictionary(uniqueKeysWithValues: Source.allCases.map { ($0, $0.isEnabled(in: defaults)) })
+        usageFetch = Dictionary(uniqueKeysWithValues: UsageFetch.sources.map { ($0, UsageFetch.isOn($0, in: defaults)) })
         refreshSystemState()
     }
 
@@ -292,6 +295,13 @@ final class PreferencesModel: ObservableObject {
     /// a bare program with no app around it.
     nonisolated static func canOpenAtLogin(from bundlePath: String) -> Bool {
         bundlePath.hasSuffix(".app") && !bundlePath.contains("/AppTranslocation/")
+    }
+
+    func setUsageFetch(_ source: Source, enabled: Bool) {
+        guard usageFetch[source] != enabled else { return }
+        usageFetch[source] = enabled
+        // The fixture windows keep this in memory: they never read a token or send a request.
+        if defaults != nil { UsageCenter.shared.setFetching(source, enabled) }
     }
 
     func setSource(_ source: Source, enabled: Bool) {

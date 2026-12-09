@@ -844,8 +844,16 @@ enum SelfChecks {
         defer { discard(defaults, suite: suite) }
         var reports = UsageStore.reports(home: home, defaults: defaults, now: now)
         precondition(reports.map(\.source) == [.codex, .claude, .cursor, .grok])
-        precondition(reports[1] == UsageReport(source: .claude) && reports[2].plan == "Pro Plus" && !reports[2].hasReading,
+        precondition(reports[1] == UsageReport(source: .claude, canFetch: true) && reports[2].plan == "Pro Plus" && !reports[2].hasReading,
                      "An app that keeps no usage on this Mac should say so, not guess")
+        precondition(UsageFetch.sources.allSatisfy { !UsageFetch.isOn($0, in: defaults) } && !UsageFetch.isOn(.codex, in: defaults),
+                     "Every usage fetch is off until switched on")
+        let center = UsageCenter()
+        center.defaults = defaults
+        center.home = home
+        precondition(center.reports(now: now) == reports, "With every fetch off, Usage shows only what is on disk")
+        let settings = PreferencesModel(store: SessionStore(defaults: nil), defaults: defaults)
+        precondition(UsageFetch.sources.allSatisfy { settings.usageFetch[$0] == false }, "Settings shows each fetch off at first")
         defaults.set(false, forKey: Source.claude.enabledKey)
         reports = UsageStore.reports(home: home, defaults: defaults, now: now)
         precondition(reports.map(\.source) == [.codex, .cursor, .grok], "A switched-off app should stay out of Usage")
@@ -870,7 +878,136 @@ enum SelfChecks {
         // Both the menu bar icon and the sidebar's three dots offer it.
         let more = OverlayController.moreMenu(usage: menu, settings: {}, checkForUpdates: {}, welcome: {}, quit: {})
         precondition(more.items.first?.title == "Usage" && more.items.first?.submenu === menu)
-        print("Usage checks passed (Codex windows, model limits and credits, Grok Bot weekly cache, Cursor plan, apps without usage).")
+        checkUsageFetch(now: now, home: home)
+        print("Usage checks passed (Codex windows, model limits and credits, Grok Bot weekly cache, Cursor plan, apps without usage, fetched answers).")
+    }
+
+    /// The answers of Anthropic, Cursor and Antigravity, invented in the shapes their apps read, become the
+    /// same kind of report. Nothing here reads the Keychain or sends a request.
+    private static func checkUsageFetch(now: Date, home: URL) {
+        let stamp = ISO8601DateFormatter()
+        let soon = stamp.string(from: now.addingTimeInterval(3_600))
+        let later = stamp.string(from: now.addingTimeInterval(4 * 86_400))
+        let claude = try! UsageFetch.claudeReport(Data("""
+            {"five_hour":{"utilization":31.0,"resets_at":"\(soon)"},"seven_day":{"utilization":12,"resets_at":"\(later)"},
+             "seven_day_opus":null,"seven_day_sonnet":{"utilization":4.0,"resets_at":"\(later)"},
+             "extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":1250,"utilization":25.0},
+             "limits":[{"kind":"weekly","group":"seven_day","percent":9,"resets_at":"\(later)","severity":"normal","is_active":true,
+                        "scope":{"model":{"display_name":"Lark"}}}]}
+            """.utf8), now: now)
+        precondition(claude.meters.map(\.label) == ["5-hour", "Weekly", "Sonnet weekly", "Lark weekly"]
+                     && claude.meters.map(\.usedPercent) == [31, 12, 4, 9]
+                     && claude.meters[0].resetsAt.map { abs($0.timeIntervalSince(now) - 3_600) < 1 } == true
+                     && claude.details == ["Extra usage: 25% of the monthly limit"] && claude.readAt == now && !claude.limitReached,
+                     "Anthropic's answer should give the 5-hour, weekly and per-model windows: \(claude.meters)")
+
+        let end = Int(now.addingTimeInterval(12 * 86_400).timeIntervalSince1970 * 1000)
+        let cursor = try! UsageFetch.cursorReport(Data("""
+            {"billingCycleStart":"1790000000000","billingCycleEnd":"\(end)",
+             "planUsage":{"totalSpend":1234,"includedSpend":1234,"remaining":766,"limit":2000,"autoPercentUsed":40.5,"apiPercentUsed":12,"totalPercentUsed":61.7},
+             "spendLimitUsage":{"totalSpend":0,"individualLimit":5000,"individualUsed":250,"individualRemaining":4750,"limitType":"user"},
+             "enabled":true,"displayMessage":"An invented note"}
+            """.utf8))
+        precondition(cursor.meters.map(\.label) == ["This billing period", "Auto", "Other models"]
+                     && cursor.meters.map(\.usedPercent) == [61.7, 40.5, 12]
+                     && cursor.meters[0].resetsAt.map { abs($0.timeIntervalSince1970 * 1000 - Double(end)) < 1 } == true
+                     && cursor.credits == "\(UsageFetch.dollars(1234)) of \(UsageFetch.dollars(2000)) included used"
+                     && cursor.details == ["On-demand: \(UsageFetch.dollars(250)) of \(UsageFetch.dollars(5000))"],
+                     "Cursor's answer should give the billing period, its two pools and on-demand spending")
+
+        let status = Data("""
+            {"userStatus":{"name":"Invented Person","planStatus":{"planInfo":{"planName":"Fixture Pro","monthlyPromptCredits":500},"availablePromptCredits":420},
+             "cascadeModelConfigData":{"clientModelConfigs":[
+                {"label":"Lark One (High)","quotaInfo":{"remainingFraction":0.75,"resetTime":"\(soon)"}},
+                {"label":"Lark One (Low)","quotaInfo":{"remainingFraction":0.75,"resetTime":"\(soon)"}},
+                {"label":"Lark Two (High)","quotaInfo":{"remainingFraction":0.75,"resetTime":"\(soon)"}},
+                {"label":"Wren (Medium)","quotaInfo":{"resetTime":"\(later)"}},
+                {"label":"Model C"}]},
+             "userTier":{"id":"tier-x","name":"Fixture Tier","availableCredits":[{"creditType":"GOOGLE_ONE_AI","creditAmount":"1250","minimumCreditAmountForUsage":"50"}]}}}
+            """.utf8)
+        let summary = Data("""
+            {"response":{"groups":[
+                {"displayName":"Lark Models","buckets":[
+                    {"bucketId":"lark-weekly","displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":0.6,"resetTime":"\(later)"},
+                    {"bucketId":"lark-5h","displayName":"Five Hour Limit Remaining","window":"5h","remainingFraction":0.25,"resetTime":"\(soon)"}]},
+                {"displayName":"Other Models","buckets":[
+                    {"bucketId":"other-5h","window":"5h","remainingFraction":1},
+                    {"bucketId":"other-off","window":"daily","disabled":true}]}],
+             "description":"An invented description"}}
+            """.utf8)
+        let antigravity = try! UsageFetch.antigravityReport(status: status, summary: summary)
+        precondition(antigravity.plan == "Fixture Tier" && antigravity.credits == "1,250 AI credits"
+                     && antigravity.meters.map(\.label) == ["Lark Models 5-hour", "Lark Models weekly", "Other Models 5-hour"]
+                     && antigravity.meters.map { $0.usedPercent.rounded() } == [75, 40, 0]
+                     && antigravity.meters[0].resetsAt.map { abs($0.timeIntervalSince(now) - 3_600) < 1 } == true,
+                     "Antigravity's quota summary gives each group's 5-hour and weekly windows: \(antigravity.meters)")
+        let perModel = try! UsageFetch.antigravityReport(status: status, summary: Data("not json".utf8))
+        precondition(perModel.meters.map(\.label) == ["Lark One, Two", "Wren"] && perModel.meters.map(\.usedPercent) == [25, 100],
+                     "Without a summary each quota shows once, with the models that share it; one with no fraction left is used up")
+        precondition(UsageFetch.windowMinutes("5h") == 300 && UsageFetch.windowMinutes("weekly") == 10_080
+                     && UsageFetch.windowMinutes("soon") == .max)
+        precondition(UsageFetch.modelName("Model (X) B") == "Model (X) B" && UsageFetch.modelName("(High)") == "(High)"
+                     && UsageFetch.groupLabel(["Kite 4 Neon", "Kite 4 Argon", "Helper"]) == "Kite 4 Neon, Argon, Helper")
+        for parse in [{ _ = try UsageFetch.claudeReport(Data("[]".utf8), now: now) },
+                      { _ = try UsageFetch.cursorReport(Data("nope".utf8)) },
+                      { _ = try UsageFetch.antigravityReport(status: Data("{}".utf8), summary: nil) }] as [() throws -> Void] {
+            do { try parse(); preconditionFailure("An answer in an unknown form should fail plainly") }
+            catch let failure as UsageFetch.Failure { precondition(failure.text.hasSuffix("not in a form Side Eye knows")) }
+            catch { preconditionFailure("\(error)") }
+        }
+
+        // Cursor's sign-in, sealed as Electron's safe storage seals it, with an invented password.
+        let password = Data("invented password".utf8)
+        let sealed = UsageFetch.safeStorageSeal("invented-token-123", password: password)!
+        precondition(UsageFetch.safeStorageOpen(sealed, password: password) == "invented-token-123"
+                     && UsageFetch.safeStorageOpen(sealed, password: Data("another".utf8)) != "invented-token-123"
+                     && (try? UsageFetch.cursorToken("plain-invented-token")) == "plain-invented-token",
+                     "Cursor's saved sign-in should open with its key and only with it")
+        let storage = home.appending(path: "Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+        precondition(UsageFetch.cursorStored(home: home).token == nil
+                     && UsageFetch.cursorStored(home: home).backend == UsageFetch.cursorDefaultBackend)
+        let sealedValue = UsageFetch.cursorSafeStoragePrefix + sealed.base64EncodedString()
+        for (address, expected) in [("https://api9.cursor.sh", "https://api9.cursor.sh"),
+                                    ("https://cursor.sh.example.com", UsageFetch.cursorDefaultBackend.absoluteString),
+                                    ("http://api2.cursor.sh", UsageFetch.cursorDefaultBackend.absoluteString)] {
+            var database: OpaquePointer?
+            precondition(sqlite3_open(storage.path, &database) == SQLITE_OK)
+            sqlite3_exec(database, """
+                DELETE FROM ItemTable WHERE key IN ('cursorAuth/accessToken', 'cursorAuth/storedServerBackendUrl');
+                INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', '\(sealedValue)');
+                INSERT INTO ItemTable VALUES ('cursorAuth/storedServerBackendUrl', '\(address)');
+                """, nil, nil, nil)
+            sqlite3_close(database)
+            let stored = UsageFetch.cursorStored(home: home)
+            precondition(stored.token == sealedValue && stored.backend.absoluteString == expected,
+                         "Only Cursor's own https servers get its sign-in: \(address)")
+        }
+
+        // Antigravity's server is found by the file it writes, and only while its process runs.
+        let daemon = home.appending(path: AntigravityStore.folder).appending(path: "daemon")
+        precondition(UsageFetch.antigravityServer(home: home) == nil)
+        try! FileManager.default.createDirectory(at: daemon, withIntermediateDirectories: true)
+        try! #"{"pid":\#(ProcessInfo.processInfo.processIdentifier),"httpsPort":1,"httpPort":54321,"lsVersion":"0.0.0","csrfToken":"invented-csrf"}"#
+            .write(to: daemon.appending(path: "hub_54321.json"), atomically: true, encoding: .utf8)
+        precondition(UsageFetch.antigravityServer(home: home).map { $0.port == 54321 && $0.csrf == "invented-csrf" } == true)
+        try! #"{"pid":999999,"httpPort":54322,"csrfToken":"invented-csrf"}"#
+            .write(to: daemon.appending(path: "hub_54321.json"), atomically: true, encoding: .utf8)
+        precondition(UsageFetch.antigravityServer(home: home) == nil, "A server whose process has ended is not asked")
+
+        // A fetch under way, a failure and a switched-off fetch read plainly in the menu.
+        let asking = UsageReport(source: .claude, note: "Asking Anthropic now", canFetch: true)
+        var failed = claude
+        failed.note = "Anthropic refused Claude Code’s sign-in, open the app to renew it"
+        let off = UsageReport(source: .antigravity, canFetch: true)
+        let titles = UsageStore.menu([asking, failed, off], now: now).items.map(\.title)
+        precondition(titles == ["Claude Code", "Asking Anthropic now",
+                                "Claude Code", UsageStore.meterText(claude.meters[0], now: now), UsageStore.meterText(claude.meters[1], now: now),
+                                UsageStore.meterText(claude.meters[2], now: now), UsageStore.meterText(claude.meters[3], now: now),
+                                "Extra usage: 25% of the monthly limit", failed.note!,
+                                "As of " + UsageStore.timeText(now, now: now, saysAt: false),
+                                "Antigravity", "Usage not stored on this Mac", "Settings → Apps can fetch it"],
+                     "Fetch states should read plainly: \(titles)")
+        for source in UsageFetch.sources { precondition(!PreferencesView.usageFetchDetail(source).isEmpty) }
     }
 
     /// What Side Eye does while nobody is looking has to stay close to nothing. The Working mark turns
@@ -2644,6 +2781,19 @@ enum SelfChecks {
             print(item.isSectionHeader ? "Usage, \(item.title):" : "  \(item.title)")
         }
         print(String(format: "Usage read in %.0f ms", usageTime * 1000))
+        // Fetches only those switched on in Settings, as the app would; tokens are never printed.
+        let fetching = UsageFetch.sources.filter { UsageCenter.shared.isOn($0) }
+        print("Usage fetches switched on: " + (fetching.isEmpty ? "none" : fetching.map(\.name).joined(separator: ", ")))
+        if !fetching.isEmpty {
+            Task { @MainActor in
+                let fetchStart = Date()
+                let fetched = await UsageCenter.shared.refreshAll().filter { fetching.contains($0.source) }
+                for item in UsageStore.menu(fetched).items {
+                    print(item.isSectionHeader ? "Fetched usage, \(item.title):" : "  \(item.title)")
+                }
+                print(String(format: "Fetched in %.1f s", Date().timeIntervalSince(fetchStart)))
+            }
+        }
         let codex = CodexProvider()
         let claude = ClaudeProvider()
         let desktop = DesktopProvider()

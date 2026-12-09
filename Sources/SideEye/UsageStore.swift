@@ -2,7 +2,8 @@ import AppKit
 import SQLite3
 
 /// How much of its quota each agent app says has been used, read from what the app itself keeps on
-/// this Mac. Nothing here goes online: an app that keeps no reading on disk is shown as such.
+/// this Mac. Nothing here goes online: an app that keeps no reading on disk is shown as such, unless
+/// the person switched on its fetch in Settings, which `UsageFetch` and `UsageCenter` handle.
 ///
 /// - Codex writes a rate-limit snapshot into the session log of every turn, under `~/.codex/sessions`:
 ///   one or two windows (5-hour, weekly) with the share used and when each resets, the credits balance
@@ -15,12 +16,18 @@ struct UsageReport: Equatable {
     var meters: [UsageMeter] = []
     /// A balance, already in words, such as "1,250 credits left".
     var credits: String?
+    /// Further lines in words, such as on-demand spending.
+    var details: [String] = []
+    /// How a fetch stands when it has not simply answered: under way, or why it failed.
+    var note: String?
+    /// An app whose usage Side Eye can fetch once the person switches that on in Settings.
+    var canFetch = false
     /// The app reported that a limit has been reached.
     var limitReached = false
     /// When the app took the reading these numbers come from.
     var readAt: Date?
 
-    var hasReading: Bool { !meters.isEmpty || credits != nil }
+    var hasReading: Bool { !meters.isEmpty || credits != nil || !details.isEmpty }
 }
 
 struct UsageMeter: Equatable {
@@ -43,8 +50,8 @@ enum UsageStore {
         switch source {
         case .codex: codex(home: home, now: now)
         case .grok: grok(home: home)
-        case .cursor: UsageReport(source: .cursor, plan: cursorPlan(home: home))
-        case .claude, .antigravity: UsageReport(source: source)
+        case .cursor: UsageReport(source: .cursor, plan: cursorPlan(home: home), canFetch: true)
+        case .claude, .antigravity: UsageReport(source: source, canFetch: true)
         }
     }
 
@@ -206,12 +213,12 @@ enum UsageStore {
         return "\(minutes)-minute"
     }
 
-    private static func planName(_ raw: String) -> String {
+    static func planName(_ raw: String) -> String {
         raw.split(whereSeparator: { $0 == "_" || $0 == " " }).map { $0.prefix(1).uppercased() + $0.dropFirst() }
             .joined(separator: " ")
     }
 
-    private static func isoDate(_ text: String) -> Date? {
+    static func isoDate(_ text: String) -> Date? {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
@@ -296,9 +303,16 @@ enum UsageStore {
     static func menu(_ reports: [UsageReport], now: Date = Date()) -> NSMenu {
         let menu = NSMenu(title: "Usage")
         menu.autoenablesItems = false
+        fill(menu, reports, now: now)
+        return menu
+    }
+
+    /// Replaces the items of `menu`, also while it is open, when a fetch answers.
+    static func fill(_ menu: NSMenu, _ reports: [UsageReport], now: Date = Date()) {
+        menu.removeAllItems()
         if reports.isEmpty {
             menu.addItem(info("No agent apps found"))
-            return menu
+            return
         }
         for report in reports {
             menu.addItem(NSMenuItem.sectionHeader(title: report.source.name))
@@ -309,9 +323,13 @@ enum UsageStore {
             }
             if report.limitReached { menu.addItem(info("Limit reached")) }
             if let credits = report.credits { menu.addItem(info(credits)) }
+            for detail in report.details { menu.addItem(info(detail)) }
+            if let note = report.note { menu.addItem(info(note, secondary: true)) }
             if let note = footnote(report, now: now) { menu.addItem(info(note, secondary: true)) }
+            if !report.hasReading && report.note == nil && report.canFetch {
+                menu.addItem(info("Settings → Apps can fetch it", secondary: true))
+            }
         }
-        return menu
     }
 
     static func meterText(_ meter: UsageMeter, now: Date) -> String {
@@ -324,6 +342,7 @@ enum UsageStore {
     static func footnote(_ report: UsageReport, now: Date) -> String? {
         let plan = report.plan.map { $0.lowercased().hasSuffix("plan") ? $0 : "\($0) plan" }
         guard report.hasReading else {
+            if report.note != nil { return plan }
             return [plan, "usage not stored on this Mac"].compactMap { $0 }.joined(separator: ", ").capitalizedFirst
         }
         let read = report.readAt.map { "as of \(timeText($0, now: now, saysAt: false))" }
@@ -352,7 +371,7 @@ enum UsageStore {
         return format.string(from: date)
     }
 
-    private static func info(_ title: String, secondary: Bool = false) -> NSMenuItem {
+    static func info(_ title: String, secondary: Bool = false) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         if secondary {
             item.attributedTitle = NSAttributedString(string: title, attributes: [

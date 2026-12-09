@@ -177,8 +177,8 @@ final class OverlayController {
     private var sendingTestKey = false
     var onUndo: (() -> Void)?
     var onShowSettings: (() -> Void)?
-    /// Each app's quota usage, read when the three-dots menu opens. Nil leaves Usage out of that menu.
-    var usageReports: (() -> [UsageReport])?
+    /// The Usage submenu, made when the three-dots menu opens. Nil leaves Usage out of that menu.
+    var usageMenu: (() -> NSMenu)?
     var onShowSummarySettings: (() -> Void)?
     var onInstallUpdate: (() -> Void)?
 
@@ -1730,7 +1730,7 @@ final class OverlayController {
     }
 
     private func showMoreMenu() {
-        let menu = Self.moreMenu(usage: usageReports.map { UsageStore.menu($0()) },
+        let menu = Self.moreMenu(usage: usageMenu?(),
                                  settings: { [weak self] in self?.onShowSettings?() },
                                  checkForUpdates: { [weak self] in self?.onCheckForUpdates?() },
                                  welcome: { [weak self] in self?.onShowWelcome?() },
