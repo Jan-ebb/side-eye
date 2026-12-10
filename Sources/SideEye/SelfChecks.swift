@@ -914,9 +914,35 @@ enum SelfChecks {
         print("Usage checks passed (Codex windows, model limits and credits, Grok Bot weekly cache, Cursor plan, apps without usage, fetched answers).")
     }
 
+    /// Claude Code's Keychain item as `security find-generic-password -w` prints it, invented: the line
+    /// break goes, the token and plan are read, and the tool's exit codes become plain errors.
+    private static func checkClaudeSignIn(now: Date) {
+        let printed = Data("{\"claudeAiOauth\":{\"accessToken\":\"invented-lark-token\",\"expiresAt\":1900000000000,\"subscriptionType\":\"max\"}}\n".utf8)
+        let data = try! UsageFetch.securityToolResult(status: 0, output: printed, app: "Claude Code")
+        precondition(data.last == UInt8(ascii: "}"), "the line break security prints is dropped")
+        let credentials = try! UsageFetch.claudeCredentials(from: data)
+        precondition(credentials.token == "invented-lark-token" && credentials.plan == UsageStore.planName("max")
+                     && credentials.expiresAt == Date(timeIntervalSince1970: 1_900_000_000))
+        func failure(_ status: Int32, _ output: String) -> String? {
+            do { _ = try UsageFetch.securityToolResult(status: status, output: Data(output.utf8), app: "Claude Code") }
+            catch let failure as UsageFetch.Failure { return failure.text } catch { return nil }
+            return nil
+        }
+        precondition(failure(44, "") == "Claude Code is not signed in on this Mac")
+        precondition(failure(0, "\n") == "Claude Code’s Keychain item is empty")
+        precondition(failure(51, "") == "Keychain access to Claude Code’s sign-in was not allowed")
+        precondition(failure(36, "")?.hasPrefix("The Keychain could not give") == true)
+        let empty = Data("{\"claudeAiOauth\":{\"accessToken\":\"\",\"subscriptionType\":\"pro\"}}".utf8)
+        do { _ = try UsageFetch.claudeCredentials(from: empty); preconditionFailure("an empty token is no sign-in") }
+        catch let failure as UsageFetch.Failure {
+            precondition(failure.text == "Claude Code keeps no sign-in of its own on this Mac to ask with")
+        } catch { preconditionFailure("unexpected \(error)") }
+    }
+
     /// The answers of Anthropic, Cursor and Antigravity, invented in the shapes their apps read, become the
     /// same kind of report. Nothing here reads the Keychain or sends a request.
     private static func checkUsageFetch(now: Date, home: URL) {
+        checkClaudeSignIn(now: now)
         let stamp = ISO8601DateFormatter()
         let soon = stamp.string(from: now.addingTimeInterval(3_600))
         let later = stamp.string(from: now.addingTimeInterval(4 * 86_400))

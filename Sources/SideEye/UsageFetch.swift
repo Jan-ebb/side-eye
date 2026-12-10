@@ -120,10 +120,15 @@ enum UsageFetch {
         return Answer(report: report, token: token)
     }
 
-    /// Claude Code keeps its sign-in as JSON in one Keychain item. macOS asks the person before it lets
-    /// Side Eye read it, and the read waits for their answer.
+    /// Claude Code keeps its sign-in as JSON in one Keychain item, which it reads and writes with macOS's
+    /// `security` tool. Side Eye reads it the same way: the item always lets that tool in. Read directly,
+    /// macOS asked again each time Claude Code renewed its sign-in, since the renewal drops the code
+    /// hash a person allowed from the item's partition list. Only called with Show usage switched on.
     static func claudeCredentials() throws -> ClaudeCredentials {
-        let data = try keychainPassword(service: claudeKeychainService, app: "Claude Code")
+        try claudeCredentials(from: securityToolPassword(service: claudeKeychainService, app: "Claude Code"))
+    }
+
+    static func claudeCredentials(from data: Data) throws -> ClaudeCredentials {
         struct Stored: Decodable {
             let claudeAiOauth: OAuth?
             struct OAuth: Decodable {
@@ -671,6 +676,42 @@ enum UsageFetch {
         case 401, 403: throw Failure.refused("\(name) refused \(signIn), open the app to renew it")
         case 429: throw Failure.wait("\(name) asked Side Eye to wait, it will try again later")
         default: throw Failure.message("\(name) answered with error \(code)")
+        }
+    }
+
+    /// The password of a generic Keychain item, as `security find-generic-password -w` prints it. The
+    /// output goes only into memory; the tool's own messages are not kept either.
+    static func securityToolPassword(service: String, app: String) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", service, "-w"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch {
+            throw Failure.message("The Keychain could not give \(app)’s sign-in")
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return try securityToolResult(status: process.terminationStatus, output: data, app: app)
+    }
+
+    /// What `security find-generic-password -w` printed, as the item's password: the tool ends it with a
+    /// line break. Exit status 44 means there is no such item.
+    static func securityToolResult(status: Int32, output: Data, app: String) throws -> Data {
+        switch status {
+        case 0:
+            var data = output
+            while let last = data.last, last == 0x0A || last == 0x0D { data.removeLast() }
+            guard !data.isEmpty else { throw Failure.message("\(app)’s Keychain item is empty") }
+            return data
+        case 44:
+            throw Failure.message("\(app) is not signed in on this Mac")
+        case 128, 51:
+            throw Failure.message("Keychain access to \(app)’s sign-in was not allowed")
+        default:
+            throw Failure.message("The Keychain could not give \(app)’s sign-in (error \(status))")
         }
     }
 

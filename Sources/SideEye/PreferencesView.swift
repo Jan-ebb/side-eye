@@ -219,7 +219,7 @@ struct PreferencesView: View {
     static func usageFetchDetail(_ source: Source) -> String {
         switch source {
         case .claude:
-            "Shows your plan’s limits in Usage. Side Eye sends Claude Code’s sign-in from the Keychain to Anthropic, as Claude Code’s /usage does. macOS asks first."
+            "Shows your plan’s limits in Usage. Side Eye reads Claude Code’s sign-in from the Keychain the way Claude Code does and sends it to Anthropic, as Claude Code’s /usage does."
         case .cursor:
             "Shows this billing period and your credits in Usage. Side Eye unlocks Cursor’s saved sign-in with Cursor’s Keychain key and sends it to Cursor’s server. macOS asks first."
         default:
