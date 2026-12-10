@@ -1,0 +1,38 @@
+name: llama-server
+
+# Builds llama.cpp's server once for the commit Scripts/llama-server.sh pins, for Apple silicon and
+# Intel, and publishes it as a pre-release named llama-server-<commit>. Scripts/release.sh downloads it
+# from there and checks it against the checksum it pins, instead of compiling it for every release.
+#
+# Run it by hand after changing the pinned commit, then put the printed checksum in Scripts/release.sh.
+# A pre-release is never GitHub's latest release, so install.sh and Side Eye's update check never
+# take it for a version of Side Eye.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+      - name: Make sure cmake is installed
+        run: command -v cmake || brew install cmake
+      - name: Build
+        run: SIDE_EYE_UNIVERSAL=1 ./Scripts/llama-server.sh dist/llama-server
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(sed -n 's/^commit="\([0-9a-f]*\)"$/\1/p' Scripts/llama-server.sh)"
+          tag="llama-server-${commit:0:12}"
+          shasum -a 256 dist/llama-server | awk '{print $1}' > dist/llama-server.sha256
+          echo "sha256 $(cat dist/llama-server.sha256)"
+          gh release create "$tag" dist/llama-server dist/llama-server.sha256 --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "llama-server for Side Eye, llama.cpp ${commit:0:12}" \
+            --notes "llama.cpp's server at commit $commit, built by Scripts/llama-server.sh for Apple silicon and Intel. Scripts/release.sh puts it inside Side Eye; it is not a version of Side Eye."

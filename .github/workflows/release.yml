@@ -24,10 +24,8 @@ jobs:
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
       - name: Check the tag matches VERSION
         run: test "v$(tr -d '[:space:]' < VERSION)" = "$GITHUB_REF_NAME"
-      - name: Logic checks
-        run: swift build && .build/debug/SideEye --self-test
       - name: Make sure cmake is installed
-        # The release script builds llama.cpp's server, which needs it.
+        # Only needed when the release script has to build llama.cpp's server itself.
         run: command -v cmake || brew install cmake
       - name: Build the download
         # Signed with Side Eye's own certificate (Scripts/signing.sh), so an update keeps what people
@@ -43,6 +41,10 @@ jobs:
             echo "::warning::No signing certificate: this release is signed ad-hoc"
           fi
           ./Scripts/release.sh
+      - name: Logic checks
+        # The self-test is part of the app, so it runs in the very app people download, with no debug
+        # build of its own. This runner is Intel, so it checks that half of the app.
+        run: '"dist/Side Eye.app/Contents/MacOS/SideEye" --self-test'
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
