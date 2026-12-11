@@ -1556,6 +1556,12 @@ enum SelfChecks {
             row("bc-mooring-1", "Mooring fees", host: "cloud"),
             row("bc-slipway-1", "Slipway photos", "running", host: "cloud", running: "turn-3"),
             row("bc-anchor-1", "Anchor chain order", "running", host: "cloud", running: "turn-4"),
+            // A project's lead whose own turn is over while the project's workers, which the roster does
+            // not list, carry on; a chat whose subagents run on, or wait for you.
+            row("bc-dock-1", "Dock project", host: "cloud", extra: ",\"projectWorkersRunning\":true,\"usesTrackedTasks\":true"),
+            row("bc-crane-1", "Crane project", host: "cloud", extra: ",\"projectWorkersRunning\":true,\"waitingWorkerIds\":[\"worker-9\"]"),
+            row("net-1", "Net mending", extra: ",\"subagentsRunning\":true"),
+            row("rope-1", "Rope splicing", extra: ",\"subagentsRunning\":true,\"subagentsWaiting\":true"),
             "{\"sessionId\":7,\"title\":\"Row in a shape this app does not know\"}",
         ] + filler)
         precondition(current.count > 100_000, "The fixture should span several log blocks")
@@ -1566,6 +1572,7 @@ enum SelfChecks {
             + "{\"sessionId\":\"bc-mooring-1\",\"phase\":\"starting\"},"
             + "{\"sessionId\":\"bc-slipway-1\",\"phase\":\"ready\"},"
             + "{\"sessionId\":\"bc-anchor-1\",\"phase\":\"error\"},"
+            + "{\"sessionId\":\"bc-dock-1\",\"phase\":\"ready\"},"
             + "{\"sessionId\":\"ferry-1\",\"phase\":\"running\"},"
             + "{\"sessionId\":7,\"phase\":\"running\"},{\"sessionId\":\"bc-parked-1\"},\"not an agent\"]}").utf8)
 
@@ -1604,7 +1611,8 @@ enum SelfChecks {
         var chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
         precondition(Set(chats.keys) == ["cursor:bc-harbor-1", "cursor:tide-1", "cursor:lighthouse-1", "cursor:ferry-1",
                                          "cursor:buoy-1", "cursor:bc-parked-1", "cursor:bc-pier-1", "cursor:bc-breakwater-1",
-                                         "cursor:bc-mooring-1", "cursor:bc-slipway-1", "cursor:bc-anchor-1"],
+                                         "cursor:bc-mooring-1", "cursor:bc-slipway-1", "cursor:bc-anchor-1", "cursor:bc-dock-1",
+                                         "cursor:bc-crane-1", "cursor:net-1", "cursor:rope-1"],
                      "Archived rows, drafts, workers, other apps' chats, old chats and unreadable rows stay out, got \(chats.keys.sorted())")
         precondition(chats["cursor:bc-quay-1"] == nil, "A chat archived in the agents window should not come back from the editor's list")
         let harbor = chats["cursor:bc-harbor-1"]!
@@ -1626,11 +1634,16 @@ enum SelfChecks {
                      "A cloud agent whose phase is ready has finished, though the roster still calls it running")
         precondition(chats["cursor:bc-anchor-1"]?.status == .working, "Any other phase leaves the roster to say")
         precondition(chats["cursor:ferry-1"]?.status == .ready, "A phase is only for cloud agents")
+        precondition(chats["cursor:bc-dock-1"]?.status == .working && chats["cursor:net-1"]?.status == .working,
+                     "A chat whose project workers or subagents still run is working, though its own turn is over")
+        precondition(chats["cursor:bc-crane-1"]?.status == .needsInput && chats["cursor:rope-1"]?.status == .needsInput,
+                     "A chat with a worker or subagent waiting for you needs you")
 
         // With Cursor closed nobody keeps the roster current, so "running" is no longer known to be true.
         cursor.open = false
         chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
         precondition(chats["cursor:bc-harbor-1"]?.status == .unknown && chats["cursor:tide-1"]?.status == .needsInput
+                     && chats["cursor:bc-dock-1"]?.status == .unknown
                      && chats["cursor:ferry-1"]?.status == .ready && chats["cursor:bc-breakwater-1"]?.status == .unknown)
         cursor.open = true
 

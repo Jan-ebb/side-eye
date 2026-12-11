@@ -172,7 +172,7 @@ final class DesktopProvider: @unchecked Sendable {
         let updatedAt = Date(timeIntervalSince1970: stamp / 1000)
         guard updatedAt >= cutoff else { return nil }
         let isCloud = row.hostId == "cloud"
-        let running: Bool
+        var running: Bool
         switch cloudPhase {
         // Cursor saves a cloud agent's phase the moment it changes and the roster some seconds later,
         // so the roster can still call a run idle that has begun, or running that has ended.
@@ -180,8 +180,11 @@ final class DesktopProvider: @unchecked Sendable {
         case "ready": running = false
         default: running = row.status == "running" || (row.runningTurnId != nil && row.runningTurnId != "cloud-parked")
         }
+        // The phase is the agent's own turn only: one that finished its turn while subagents or project
+        // workers carry on is still at work, as Cursor's own list shows it.
+        running = running || row.isDelegating
         let status: SessionStatus
-        if row.status == "awaiting-input" {
+        if row.status == "awaiting-input" || row.hasHelperWaiting {
             status = .needsInput
         } else if running {
             // Cursor saves the roster only while it is open, so a closed Cursor's "running" may be long over.
@@ -607,6 +610,16 @@ struct CursorRosterRow: Decodable, Equatable {
     var parentId: String? = nil
     /// "third_party" marks a chat from another app that Cursor only lists.
     var source: String? = nil
+    /// The chat has handed work on: to subagents, or as a project's lead to the project's workers, which
+    /// the roster does not list. Cursor keeps such a chat working, or waiting for you when one of them
+    /// is, whatever its own status says.
+    var subagentsRunning: Bool? = nil
+    var subagentsWaiting: Bool? = nil
+    var projectWorkersRunning: Bool? = nil
+    var waitingWorkerIds: [String]? = nil
+
+    var isDelegating: Bool { subagentsRunning == true || projectWorkersRunning == true }
+    var hasHelperWaiting: Bool { subagentsWaiting == true || waitingWorkerIds?.isEmpty == false }
 }
 
 /// The newest message in a Grok Bot transcript and how it sits in its turn.
