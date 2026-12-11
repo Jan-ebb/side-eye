@@ -29,7 +29,7 @@ final class SessionSummaryProvider: @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let reader: SessionEvidenceReader
-    private let engine = LocalSummaryEngine()
+    private let engine = LocalSummaryEngine.shared
     private let lock = NSLock()
     private var activeKeys = Set<Key>()
     private var cache: [Key: Cached] = [:]

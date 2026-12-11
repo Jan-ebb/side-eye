@@ -3,6 +3,7 @@ import ApplicationServices
 import SwiftUI
 
 private let fixtureMode = CommandLine.arguments.contains("--ui-check") ||
+    CommandLine.arguments.contains("--cockpit-check") ||
     CommandLine.arguments.contains("--settings-check") || CommandLine.arguments.contains("--welcome-check")
 
 /// The one call that still takes the front for an app without a Dock icon. Apple marks it as
@@ -22,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var preferencesWindow: NSWindow?
     private var welcomeWindow: NSWindow?
     private var overlay: OverlayController?
+    private var cockpit: CockpitController?
     private var scanner: SessionScanner?
     private var hotkeys: Hotkeys?
     private var statusItem: NSStatusItem?
@@ -79,6 +81,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showSettings()
         }
         overlay.onInstallUpdate = { [weak self] in self?.preferences.installUpdate() }
+        overlay.onExpand = { [weak self] in self?.showCockpit(selecting: $0) }
+        let cockpit = CockpitController(store: store, defaults: placementDefaults,
+                                        projects: fixtureMode ? SelfChecks.sampleProjects() : nil)
+        self.cockpit = cockpit
+        cockpit.onOpen = { [weak self] in self?.open($0) }
+        cockpit.onHide = { [weak self] in self?.hide($0) }
+        cockpit.onLater = { [weak self] in self?.toggleLater($0) }
+        cockpit.onTogglePin = { [weak overlay] in overlay?.togglePin($0) }
+        cockpit.onUndo = { [weak self] in self?.undoHide() }
+        cockpit.onShowSettings = { [weak self] in self?.showSettings() }
+        cockpit.onWatching = { [weak self] in self?.scanner?.setWatching($0) }
+        cockpit.onCollapse = { [weak self] id in
+            guard let self, let overlay = self.overlay else { return }
+            overlay.show(keyboard: true)
+            if let id, self.store.shownRows.contains(where: { $0.id == id }) { self.store.selectedID = id }
+        }
         preferences.onEdgeVisibility = { [weak overlay] in overlay?.setEdgeVisible($0) }
         preferences.onMuteNudges = { [weak overlay] in overlay?.clearAttentionNudge() }
         preferences.onAction = { [weak self] in self?.performPreferenceAction($0) }
@@ -93,6 +111,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys = Hotkeys { [weak self] in self?.useShortcut($0) }
         preferences.unavailableShortcuts = Set(hotkeys?.unavailable ?? [])
         overlay.start(edgeVisible: preferences.edgeVisible)
+        if CommandLine.arguments.contains("--cockpit-check") {
+            SelfChecks.checkCockpitWindow(cockpit, store: store)
+            return
+        }
         if CommandLine.arguments.contains("--ui-check") {
             overlay.start(edgeVisible: true)
             SelfChecks.checkOverlay(overlay, store: store, missing: hotkeys?.unavailable ?? [])
@@ -136,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.autoenablesItems = false
         let entries: [(String, Selector?, String)] = [
             ("Show chats", #selector(showSessions), ""),
+            ("Open Cockpit", #selector(openCockpit), ""),
             ("Show Archive", #selector(showArchive), ""),
             ("Add chat link…", #selector(addSessionLink), ""),
             ("Show Usage", #selector(showUsage), ""),
@@ -288,8 +311,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The sidebar grows into the cockpit: one or the other is on screen, never both.
+    private func showCockpit(selecting id: String?) {
+        overlay?.close()
+        overlay?.clearAttentionNudge()
+        cockpit?.show(selecting: id)
+    }
+
     private func useShortcut(_ shortcut: Shortcut) {
+        if let cockpit, cockpit.isShowing {
+            switch shortcut {
+            case .overlay, .cockpit: cockpit.close(); return
+            case .archive: cockpit.archiveSelection(); return
+            case .next: break
+            case .palette, .details, .jumpNumber: cockpit.close()
+            default: cockpit.openRow(shortcut.rawValue); return
+            }
+        }
         switch shortcut {
+        case .cockpit:
+            showCockpit(selecting: overlay?.isShowing == true ? store.selectedID : nil)
         case .overlay: overlay?.toggleKeyboard()
         case .next:
             if store.numberEntry != nil { overlay?.openEnteredNumber() }
@@ -319,6 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func open(_ requested: Session) {
         guard let session = store.session(id: requested.id) else { return }
         overlay?.close()
+        cockpit?.close()
         overlay?.clearAttentionNudge()
         if RouteOpener.open(session.route) {
             store.acknowledge(session)
@@ -378,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showSessions() { overlay?.show(keyboard: true) }
+    @objc private func openCockpit() { showCockpit(selecting: nil) }
     @objc private func showArchive() { overlay?.showArchive() }
     @objc private func showUsage() { overlay?.showUsage() }
     @objc private func quit() { NSApp.terminate(nil) }

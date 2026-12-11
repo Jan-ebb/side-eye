@@ -128,6 +128,7 @@ Single keys act on the list while the sidebar is open. Letters are commands, so 
 | / | Search the current list. Results are one flat list, best match first, and Return opens the top one. From the Inbox, a search also finds archived chats, listed after the active ones. |
 | ⌘K | Open the command palette. Type a chat’s name to switch to it, or a command to run it. Each command shows its key. |
 | D | Show or hide previews. |
+| C | Grow the sidebar into the [cockpit](#cockpit), keeping the selected chat. |
 | E, or Delete | Archive the selected chat. Favorites keeps its chats, so archive from the Inbox or Later. |
 | ⇧E | Archive every reply you have already read, in one step. |
 | R | In Archive, restore the selected chat to the Inbox. |
@@ -144,12 +145,35 @@ These work from any app. If another app already uses one, **Settings → Shortcu
 | Shortcut | Action |
 | --- | --- |
 | ⌃⌥Space | Open or close the sidebar. |
+| ⌃⌥C | Open or close the [cockpit](#cockpit). |
 | ⌃⌥K | Open the command palette. |
 | ⌃⌥↵ | Open the next chat that needs you. |
 | ⌃⌥1–9 | Open the chat in that row. |
 | ⌃⌥0 | Jump to any row by number. |
 | ⌃⌥D | Show or hide previews. |
 | ⌃⌥A | Archive the selected chat. With the sidebar closed, archive the chat you last opened from it. |
+
+### Cockpit
+
+The cockpit is the sidebar grown to half the screen: every current chat, grouped by the project it belongs to, with the selected chat in detail beside the list. Press ⌃⌥C from any app, C in the sidebar, or choose **Open Cockpit** from the menu bar icon. It opens at once, on the chat that needs you most, and goes away with Esc, a click outside it, or when you open a chat.
+
+- **Groups.** Grouped by project, the default, a project with something that needs you comes first, then the one with the most recent activity. Each header counts what its chats ask of you, such as 1 needs you · 2 working. G or Tab switches to grouping by status or by app, and Side Eye remembers the choice.
+- **Projects.** A project is a product, company or undertaking, across apps and folders: folders `orbit-app` and `orbit-site`, a repository owned by the Orbit organization on GitHub, a Cursor chat about Orbit's onboarding and a Grok Bot chat drafting Orbit's investor update all go under Orbit. A folder settles its own project: by its name, by a first word it shares with another folder, or by the GitHub owner of its repository. With summaries on, the summary model sorts the chats that have no folder, such as most Grok Bot chats, into those projects or names a new one, from each chat's app, title and summary. It is asked only about chats it has not sorted, a batch at a time, and Side Eye remembers its answers in `~/Library/Application Support/Side Eye/Projects.json`, so the cockpit groups at once. A new chat without a folder sits under its app, marked **no project yet**, until the model has answered, usually within a second; a renamed one is sorted again. Without summaries, such chats group under their app.
+- **What it lists.** Every chat in the Inbox, plus idle ones, dimmed, so a project shows all its current work. Chats in Later, archived chats and chats inactive for eight hours stay out.
+- **Detail.** The selected chat's summary, what is waiting on you, what you last asked and the agent's latest reply or progress. Side Eye reads these from the app's local files in the background, the selected chat first, so moving through the list never waits. The request and reply come from transcripts, which Side Eye reads only with summaries on.
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓, or J / K | Move up or down. |
+| ⌥↑ / ⌥↓ | Jump to the previous or next group. |
+| Return, or O | Open the selected chat. |
+| 1–9 | Open rows 1–9. ⌃⌥1–9 do the same from any app while the cockpit is open. |
+| G, or Tab | Group by project, status or app. ⇧G and ⇧Tab go back. |
+| / | Search. Typing filters the groups; Return opens the selected match; Esc leaves the search. |
+| Space / ⇧Space | Scroll the detail down or up, one part at a time. |
+| E, or Delete | Archive the selected chat. L moves it to Later, F favorites it, ⌘U marks it read or unread, Z undoes. |
+| C | Back to the sidebar, with the same chat selected. |
+| Esc | Close the cockpit. |
 
 To give a chat Side Eye does not find a row of its own, choose **Add chat link…** from the menu bar icon and paste the chat’s share or deep link.
 
@@ -177,7 +201,7 @@ With summaries on, Side Eye writes one sentence per chat about the latest reques
 - **Getting them.** Press **Install** under **Settings → General**, or in the welcome window. Side Eye fetches Qwen3.5-2B, a 1.1 GB model, from Hugging Face, checks it against a published SHA-256 and keeps it in `~/Library/Application Support/Side Eye/Models`. A file that fails the check is deleted. Settings can remove the model again.
 - **Without the model.** Settings marks it **Not installed**. With previews on, the sidebar says so too, by the model’s name, in a note at the top with an **Install…** button that opens Settings. Close the note and it stays away.
 - **Where they run.** On your Mac, on [llama.cpp](https://github.com/ggml-org/llama.cpp), which the release download carries inside the app. Side Eye starts it only when needed, talks to it over a private Unix socket and shuts it down when idle.
-- **What they read.** Bounded excerpts from the apps’ local caches. Summaries are kept in memory only. Where a recent transcript is absent, a row relies on what its app reports.
+- **What they read.** Bounded excerpts from the apps’ local caches. Summaries are kept in memory only. Sorting chats into projects reads only what the cockpit shows: app, folder, repository, title and summary, plus the remote in a Claude Code chat's folder's git settings. Where a recent transcript is absent, a row relies on what its app reports.
 - **The first one is slow.** The very first summary on a Mac takes about 15 seconds longer on Apple silicon, while macOS prepares the model’s GPU code. After that it is cached.
 
 A nudge shows the same sentence. If the sentence is ready only after the nudge appears, Side Eye adds it to the visible card.
@@ -220,6 +244,7 @@ To check a build, run:
 ```
 
 - `--self-test` runs the logic checks on sample chats and prints what passed.
+- `--cockpit-check` opens the cockpit on sample chats from several repos, with a stand-in for the model that sorts them into projects, checks its grouping and keys, and prints how long it took to open. With `SIDE_EYE_PREVIEW_DIRECTORY` set, it saves pictures of it there.
 - `--ui-check` opens the sidebar with sample chats and checks its layout and keys. Run it with the main app closed so it can register the same shortcuts. Add `--pointer-check` to test the real global shortcut and pointer hover, which briefly moves the pointer. `--settings-check` and `--welcome-check` open those two windows without touching your settings.
 - `--diagnostics` first prints the Usage tab in words as it would open now: percentages, reset times and plans, no chat text. It fetches only for apps whose **Show usage** is on, and never prints a token. Then it scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
 

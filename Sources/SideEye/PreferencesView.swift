@@ -376,6 +376,8 @@ struct PreferencesView: View {
             SettingsGroup(title: "From any app") {
                 shortcutRow("Show or hide Side Eye", keys: ["⌃⌥Space"], shortcut: .overlay)
                 SettingsDivider()
+                shortcutRow("Open or close the cockpit", keys: ["⌃⌥C"], shortcut: .cockpit)
+                SettingsDivider()
                 shortcutRow("Open the command palette", keys: ["⌃⌥K"], shortcut: .palette)
                 SettingsDivider()
                 shortcutRow("Review the next chat", keys: ["⌃⌥↵"], shortcut: .next)

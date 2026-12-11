@@ -112,6 +112,7 @@ enum SelfChecks {
         checkArchiveReturns(now: now)
         checkGrouping(now: now)
         checkPalette(now: now)
+        checkCockpit(now: now)
         checkGrokWorking(now: now)
         checkLegacyMigration()
         checkClosedCodexDatabases(now: now)
@@ -2189,6 +2190,157 @@ enum SelfChecks {
                      "With nothing to act on, the list should say so first")
     }
 
+    private static func checkCockpit(now: Date) {
+        func chat(_ id: String, _ source: Source, _ detail: String, _ status: SessionStatus,
+                  ago: TimeInterval, unread: Bool = true) -> SessionRow {
+            let session = Session(id: id, source: source, title: id, detail: detail, status: status,
+                                  updatedAt: now.addingTimeInterval(-ago), route: .url("https://example.com"),
+                                  completedAt: status == .ready ? now.addingTimeInterval(-ago) : nil)
+            return SessionRow(session: session, needsReview: status == .ready && unread)
+        }
+        precondition(chat("a", .claude, "Terminal  ·  side-eye", .idle, ago: 0).session.workspace == "side-eye")
+        precondition(chat("b", .claude, "Desktop", .idle, ago: 0).session.workspace == nil)
+        precondition(chat("c", .codex, "rocky", .idle, ago: 0).session.workspace == "rocky")
+        precondition(chat("d", .cursor, "Cloud agent", .idle, ago: 0).session.workspace == nil)
+
+        let rows = [
+            chat("quiet-eye", .codex, "side-eye", .idle, ago: 60),
+            chat("working-rocky", .claude, "Terminal  ·  rocky", .working, ago: 5),
+            chat("asks-eye", .claude, "Desktop  ·  Side-Eye", .needsInput, ago: 900),
+            chat("read-rocky", .codex, "rocky", .ready, ago: 30, unread: false),
+            chat("cursor", .cursor, "", .ready, ago: 1),
+            chat("review-rocky", .antigravity, "rocky", .ready, ago: 600),
+        ]
+        let repos = CockpitModel.sections(rows, grouping: .project, query: nil)
+        // Before any project is known, folders stand as projects. They fold case together, the one that needs you leads, and a chat without a folder groups by app.
+        precondition(repos.map { $0.title.lowercased() } == ["side-eye", "rocky", "cursor"], "\(repos.map(\.title))")
+        precondition(repos[0].rows.map(\.id) == ["asks-eye", "quiet-eye"] && repos[0].lead == .needsInput)
+        precondition(repos[1].rows.map(\.id) == ["review-rocky", "working-rocky", "read-rocky"])
+        precondition(repos[1].counts == "1 to review · 1 working · 1 more", repos[1].counts)
+        precondition(repos[2].isFallback)
+
+        let statuses = CockpitModel.sections(rows, grouping: .status, query: nil)
+        precondition(statuses.map(\.title) == ["Needs you", "Review", "Working", "Idle"], "\(statuses.map(\.title))")
+        let apps = CockpitModel.sections(rows, grouping: .app, query: nil)
+        precondition(apps.map(\.title) == ["Codex", "Claude Code", "Cursor", "Antigravity"], "\(apps.map(\.title))")
+        let found = CockpitModel.sections(rows, grouping: .project, query: "ROCKY claude")
+        precondition(found.flatMap(\.rows).map(\.id) == ["working-rocky"])
+
+        let defaults = UserDefaults(suiteName: "side-eye.cockpit-self-test.\(UUID().uuidString)")
+        let model = CockpitModel(defaults: defaults)
+        precondition(model.grouping == .project)
+        defaults?.set("repo", forKey: CockpitModel.groupingKey)
+        precondition(CockpitModel(defaults: defaults).grouping == .project, "The old Repo choice should become Project")
+        model.cycleGrouping()
+        precondition(model.grouping == .status && CockpitModel(defaults: defaults).grouping == .status)
+        model.cycleGrouping(backward: true)
+        model.cycleGrouping(backward: true)
+        precondition(model.grouping == .app)
+        checkProjects(now: now)
+    }
+
+    private static func checkProjects(now: Date) {
+        func session(_ id: String, _ source: Source, _ title: String, _ detail: String = "",
+                     repository: String? = nil, ago: TimeInterval = 0) -> Session {
+            Session(id: id, source: source, title: title, detail: detail, status: .ready,
+                    updatedAt: now.addingTimeInterval(-ago), route: .url("https://example.com"), repository: repository)
+        }
+        precondition(ProjectSorter.key("Side Eye") == ProjectSorter.key("side-eye") && ProjectSorter.key("Side_Eye!") == "sideeye")
+        precondition(ProjectSorter.match("acme-web", among: ["Acme", "Rocky"]) == "Acme")
+        precondition(ProjectSorter.match("acm", among: ["Acme"]) == nil && ProjectSorter.match("tv", among: ["T"]) == nil,
+                     "Short names should not swallow others")
+        precondition(ProjectSorter.canonical(" \"acme API\". ", known: ["Acme"]) == "Acme")
+        precondition(ProjectSorter.canonical("Other", known: []) == nil && ProjectSorter.canonical("Cursor", known: []) == nil
+                     && ProjectSorter.canonical("  ", known: []) == nil, "Answers that name no project leave the chat unsorted")
+        precondition(ProjectSorter.canonical("Rocky", known: ["Acme"]) == "Rocky")
+        precondition(ProjectSorter.canonical("Review Doppelganger Branch", known: ["Doppelganger", "Rocky"]) == "Doppelganger",
+                     "An answer that names a known project inside it belongs to it")
+
+        precondition(ProjectSorter.pretty("side-eye") == "Side Eye" && ProjectSorter.pretty("TwoNote") == "TwoNote"
+                     && ProjectSorter.pretty("writing") == "Writing")
+
+        let base = session("base", .claude, "Audit the export", "Terminal  ·  doppelganger", ago: 60)
+        let api = session("api", .claude, "Fix webhook retries", "Terminal  ·  doppelganger-api", ago: 10)
+        let hardware = session("hw", .cursor, "Firmware pairing", "hardware", repository: "Doppelganger-Technologies/hardware")
+        let billing = session("billing", .claude, "Invoice job", "Terminal  ·  billing-svc")
+        let eye = session("eye", .codex, "Cockpit", "side-eye")
+        let quest = session("quest", .codex, "Map", "side-quest")
+        let note = session("note", .antigravity, "Offline sync", "TwoNote")
+        let rockyAPI = session("rapi", .codex, "Graph", "rocky-api")
+        let rockyWeb = session("rweb", .codex, "Landing", "rocky-web")
+        let cursor = session("cursor", .cursor, "Onboarding flow redesign", ago: 5)
+        let grok = session("grok", .grok, "Weekly digest", ago: 50)
+        let all = [base, api, hardware, billing, eye, quest, note, rockyAPI, rockyWeb, cursor, grok]
+
+        var memory = ProjectMemory(owners: ["billingsvc": "Doppelganger-Technologies"])
+        let before = ProjectSorter.assign(all, memory: memory)
+        let expected = ["base": "Doppelganger", "api": "Doppelganger", "hw": "Doppelganger", "billing": "Doppelganger",
+                        "eye": "Side Eye", "quest": "Side Quest", "note": "TwoNote", "rapi": "Rocky", "rweb": "Rocky"]
+        precondition(before == expected,
+                     "Folders settle their projects by name, shared first word and GitHub owner, without the model: \(before)")
+        let due = ProjectSorter.due(all, in: memory, now: now)
+        precondition(due.map(\.id) == ["cursor", "grok"], "Only chats without a folder go to the model: \(due.map(\.id))")
+        precondition(ProjectSorter.due(all, in: memory, now: now, retryAfter: ["cursor": now.addingTimeInterval(60)])
+                        .map(\.id) == ["grok"], "A chat waiting to retry is skipped")
+        let known = ProjectSorter.known(all, memory: memory)
+        precondition(known["Doppelganger"] == ["billing-svc", "doppelganger", "doppelganger-api", "hardware"], "\(known)")
+
+        let (learned, unsorted) = ProjectSorter.learning(["1": "doppelganger app", "2": "other"], for: due, into: memory,
+                                                         known: Array(known.keys), now: now)
+        memory = learned
+        precondition(unsorted == ["grok"], "\(unsorted)")
+        let after = ProjectSorter.assign(all, memory: memory)
+        precondition(after["cursor"] == "Doppelganger" && after["grok"] == nil, "\(after)")
+        precondition(ProjectSorter.due(all, in: memory, now: now).map(\.id) == ["grok"], "Only what is unsorted is asked again")
+        let staff = session("staff", .grok, "Chief of Staff · Doppelganger")
+        let staffed = ProjectSorter.learning(["1": "Chief of Staff"], for: [staff], into: memory, known: Array(known.keys), now: now).memory
+        precondition(ProjectSorter.assign([base, staff], memory: staffed)["staff"] == "Doppelganger",
+                     "A known project in the title wins over a new name from the model")
+        let renamed = session("cursor", .cursor, "Billing export", ago: 5)
+        precondition(ProjectSorter.assign([renamed], memory: memory).isEmpty, "A renamed chat is sorted again")
+        let merged = ProjectSorter.learning(["1": "Acme", "2": "Acme API"], for: [cursor, grok], into: ProjectMemory(),
+                                            known: [], now: now).memory
+        precondition(merged.chats.values.allSatisfy { $0.project == "Acme" }, "Names of one product in one batch should merge")
+        let old = #"{"chats":{},"folders":{"doppelganger":"Audit"}}"#
+        precondition((try? JSONDecoder().decode(ProjectMemory.self, from: Data(old.utf8))) == ProjectMemory(),
+                     "What an earlier build learned about folders is dropped")
+
+        let sections = CockpitModel.sections(all.map { SessionRow(session: $0, needsReview: false) }, grouping: .project,
+                                             query: "doppelganger onboarding", project: { after[$0.id] })
+        precondition(sections.flatMap(\.rows).map(\.id) == ["cursor"], "Search should match a chat's project")
+
+        precondition(GitRemote.repository(fromURL: "https://github.com/Acme-Inc/hardware.git") == "Acme-Inc/hardware")
+        precondition(GitRemote.repository(fromURL: "git@github.com:acme/web") == "acme/web")
+        precondition(GitRemote.repository(fromURL: "/srv/repo") == nil)
+        precondition(GitRemote.remote(inConfig: """
+        [core]
+        \turl = nope
+        [remote "upstream"]
+        \turl = https://github.com/other/fork.git
+        [remote "origin"]
+        \turl = git@github.com:acme/api.git
+        """) == "acme/api")
+
+        let place = CursorPlace(workspace: "/Users/x/acme-wt", repoRoot: "/Users/x/acme", remoteUrl: "https://github.com/Acme/acme")
+        precondition(DesktopProvider.cursorDetail(isCloud: false, place: place) == "acme")
+        precondition(DesktopProvider.cursorDetail(isCloud: true, place: place) == "Cloud agent  ·  acme")
+        precondition(DesktopProvider.cursorDetail(isCloud: false, place: nil) == "" && DesktopProvider.cursorDetail(isCloud: true, place: nil) == "Cloud agent")
+        let roster = #"x\n{"snapshot":{"agents":[{"sessionId":"00000000-0000-4000-8000-000000000001","title":"A","workspace":{"odd":1},"repoRoot":"/Users/x/acme","remoteUrl":"https://github.com/Acme/acme"}]}}"#
+        precondition(DesktopProvider.cursorRosterRows(in: roster.replacingOccurrences(of: "\\n", with: "\n"))?.first?.place?.folder == "acme",
+                     "A Cursor folder field in an unknown shape should not cost the chat")
+
+        let hints = (1...8).map { ProjectHint(id: "\($0)", app: "Codex", folder: "f\($0)", title: "t\($0)", summary: nil) }
+        guard let body = LocalSummaryEngine.projectRequest(hints, known: ["Acme": ["acme-web"]]),
+              let request = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let schema = request["json_schema"] as? [String: Any], let required = schema["required"] as? [String] else {
+            preconditionFailure("The project request should be JSON with a schema")
+        }
+        precondition(required == (1...8).map(String.init))
+        precondition(LocalSummaryEngine.projectRequest(Array(repeating: hints[0], count: 10), known: [:]) == nil,
+                     "Batches stop at nine so their numbers stay in order")
+        precondition(LocalSummaryEngine.projectAnswers(#"{"1":"Acme","2":3}"#) == ["1": "Acme"])
+    }
+
     private static func checkPalette(now: Date) {
         let suite = "side-eye.palette-self-test.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing test preferences") }
@@ -2719,6 +2871,154 @@ enum SelfChecks {
             quietest = min(quietest, (processorSeconds() - before) / Date().timeIntervalSince(start))
         }
         return quietest
+    }
+
+    /// Projects as a model might name them, for the cockpit check: no model runs and nothing is saved.
+    @MainActor static func sampleProjects() -> ProjectSorter {
+        ProjectSorter(file: nil, isAvailable: { true }, ask: { hints, _ in
+            try? await Task.sleep(for: .milliseconds(30))
+            var answers: [String: String] = [:]
+            for (index, hint) in hints.enumerated() {
+                let text = ((hint.folder ?? "") + " " + hint.title).lowercased()
+                answers[String(index + 1)] = text.contains("doppelganger-web") ? "Doppelganger Web"
+                    : text.contains("doppelganger") || text.contains("auth") ? "Doppelganger"
+                    : text.contains("rocky") ? "Rocky" : text.contains("side-eye") ? "Side Eye" : "Other"
+            }
+            return answers
+        })
+    }
+
+    /// `--cockpit-check`: opens the cockpit on sample chats from several repos, drives it with keys, and
+    /// draws it into SIDE_EYE_PREVIEW_DIRECTORY when that is set.
+    static func checkCockpitWindow(_ cockpit: CockpitController, store: SessionStore) {
+        let now = Date()
+        func chat(_ id: String, _ source: Source, _ title: String, _ detail: String, _ status: SessionStatus,
+                  ago: TimeInterval, _ summary: String? = nil) -> Session {
+            Session(id: id, source: source, title: title, detail: detail, status: status,
+                    updatedAt: now.addingTimeInterval(-ago), route: .url("https://example.com"),
+                    activityID: id + "-1", completedAt: status == .ready ? now.addingTimeInterval(-ago) : nil,
+                    stateSummary: summary)
+        }
+        let fixtures = [
+            chat("billing", .claude, "Fix invoice rounding", "Terminal  ·  doppelganger-api", .needsInput, ago: 120,
+                 "Claude wants approval to run the rounding migration against the staging database."),
+            chat("onboarding", .codex, "Onboarding copy pass", "doppelganger-web", .ready, ago: 300,
+                 "The welcome screens now use the shorter copy; two strings still need a decision."),
+            chat("pill", .claude, "Rail pill drag snapping", "Desktop  ·  side-eye", .working, ago: 40,
+                 "Claude is tuning the spring so the pill settles on the nearest saved height."),
+            chat("usage", .codex, "Usage tab for Antigravity", "side-eye", .ready, ago: 3_600,
+                 "Antigravity quotas show as used, not left, with reset times."),
+            chat("auth", .cursor, "Refactor auth middleware", "", .working, ago: 20,
+                 "The agent is moving token checks into one middleware and updating the tests."),
+            chat("graph", .antigravity, "World model graph view", "rocky", .ready, ago: 900,
+                 "The graph view renders people and topics; edges between topics are still missing."),
+            chat("sync", .claude, "Gmail sync backfill", "Terminal  ·  rocky", .working, ago: 10,
+                 "Claude is backfilling 90 days of mail in batches of 500."),
+            chat("limits", .codex, "Rate limit notes", "rocky", .idle, ago: 7_200),
+            chat("digest", .grok, "Weekly research digest", "", .idle, ago: 5_400,
+                 "The digest covers three papers on long-context retrieval."),
+        ]
+        store.ingest(fixtures)
+        if let usage = fixtures.first(where: { $0.id == "usage" }) { store.markRead(usage) }
+        var opened: [String] = []
+        cockpit.onOpen = { opened.append($0.id) }
+        cockpit.onHide = { store.hide($0) }
+        cockpit.onUndo = { _ = store.undoHide() }
+        cockpit.closesWhenLeft = false
+        let previewDirectory = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_DIRECTORY"].map {
+            URL(fileURLWithPath: $0)
+        }
+        if let previewDirectory {
+            try? FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        }
+
+        Task {
+            let first = cockpit.showMeasured()
+            precondition(cockpit.isShowing)
+            if let visible = NSScreen.main?.visibleFrame {
+                precondition(cockpit.frame.width >= min(720, visible.width / 2) - 20, "The cockpit should take half the screen")
+            }
+            // It opens on what needs you.
+            precondition(cockpit.model.selectedID == "billing", "\(String(describing: cockpit.model.selectedID))")
+            precondition(cockpit.model.grouping == .project)
+            // The sample model sorts the chats into projects in the background.
+            for _ in 0..<40 where cockpit.projects.isSorting || cockpit.projects.memory.chats.isEmpty {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            let repos = cockpit.orderedRows.map(\.id)
+            precondition(repos.count == fixtures.count, "Every current chat should be listed: \(repos)")
+            precondition(cockpit.sectionTitles == ["Doppelganger", "Rocky", "Side Eye", "Grok Bot"],
+                         "Projects should span folders and apps: \(cockpit.sectionTitles)")
+            precondition(repos == ["billing", "onboarding", "auth", "graph", "sync", "limits", "pill", "usage", "digest"],
+                         "The Cursor chat should join its project, an unsorted chat follow by app: \(repos)")
+            cockpit.model.store(SessionEvidence(
+                latestRequest: "Invoices for EUR accounts are a cent off when a discount applies. Find where the rounding happens and fix it, with a migration for the stored totals.",
+                latestOutcome: nil,
+                pendingAction: "Approve running migration 0042_round_invoice_totals against staging.",
+                activityContext: "Claude’s latest in-progress message: The rounding happens twice, once in the line items and once in the total. I moved it to the total only and wrote a migration that recomputes stored totals."),
+                key: CockpitModel.evidenceKey(fixtures[0]), for: "billing")
+            try? await Task.sleep(for: .milliseconds(300))
+            if let previewDirectory { cockpit.render(to: previewDirectory.appendingPathComponent("cockpit-project.png")) }
+            // Its key hints are wider than half a small screen; they must not push it past the screen's edge.
+            if let screen = NSScreen.screens.first(where: { $0.frame.intersects(cockpit.frame) }) {
+                precondition(screen.visibleFrame.contains(cockpit.frame),
+                             "The cockpit should stay on screen: \(cockpit.frame) in \(screen.visibleFrame)")
+            }
+
+            cockpit.sendTestKey("j", code: 38)
+            precondition(cockpit.model.selectedID == repos[1], "J should move down")
+            cockpit.sendTestKey("\u{f700}", code: 126)
+            precondition(cockpit.model.selectedID == "billing", "↑ should move up")
+            cockpit.sendTestKey("\u{f701}", code: 125, flags: .option)
+            let secondGroup = cockpit.model.selectedID
+            precondition(secondGroup == "graph", "⌥↓ should reach the next project")
+
+            cockpit.sendTestKey("g", code: 5)
+            precondition(cockpit.model.grouping == .status && cockpit.model.selectedID == secondGroup,
+                         "G should regroup and keep the selection")
+            try? await Task.sleep(for: .milliseconds(200))
+            if let previewDirectory { cockpit.render(to: previewDirectory.appendingPathComponent("cockpit-status.png")) }
+            cockpit.sendTestKey("\t", code: 48)
+            precondition(cockpit.model.grouping == .app, "Tab should regroup too")
+            cockpit.sendTestKey("G", code: 5, flags: .shift)
+            cockpit.sendTestKey("G", code: 5, flags: .shift)
+            precondition(cockpit.model.grouping == .project, "⇧G should go back")
+
+            cockpit.sendTestKey("/", code: 44)
+            for (character, code) in [("r", 15), ("o", 31), ("c", 8), ("k", 40), ("y", 16)] as [(String, UInt16)] {
+                cockpit.sendTestKey(character, code: code)
+            }
+            precondition(cockpit.model.query == "rocky", "Letters should type into the search")
+            precondition(Set(cockpit.orderedRows.map(\.id)) == ["graph", "sync", "limits"], "\(cockpit.orderedRows.map(\.id))")
+            precondition(cockpit.orderedRows.contains { $0.id == cockpit.model.selectedID }, "A match should be selected")
+            if let previewDirectory { cockpit.render(to: previewDirectory.appendingPathComponent("cockpit-search.png")) }
+            cockpit.sendTestKey("\u{1b}", code: 53)
+            precondition(cockpit.model.query == nil && cockpit.isShowing, "Esc should first leave the search")
+
+            cockpit.sendTestKey("1", code: 18)
+            precondition(opened == ["billing"], "1 should open the first row: \(opened)")
+            cockpit.sendTestKey("\u{f701}", code: 125)
+            let archived = cockpit.model.selectedID
+            cockpit.sendTestKey("e", code: 14)
+            try? await Task.sleep(for: .milliseconds(100))
+            precondition(!cockpit.orderedRows.contains { $0.id == archived }, "E should archive the selected chat")
+            precondition(cockpit.model.selectedID != nil, "Archiving should select the next chat")
+            cockpit.sendTestKey("z", code: 6)
+            try? await Task.sleep(for: .milliseconds(100))
+            precondition(cockpit.orderedRows.contains { $0.id == archived }, "Z should undo")
+
+            cockpit.sendTestKey("\u{1b}", code: 53)
+            precondition(!cockpit.isShowing, "Esc should close the cockpit")
+            var reopenings: [Duration] = []
+            for _ in 0..<5 {
+                reopenings.append(cockpit.showMeasured())
+                cockpit.close()
+            }
+            let median = reopenings.sorted()[reopenings.count / 2]
+            print("Cockpit checks passed. First open \(first.formatted(.units(allowed: [.milliseconds]))), " +
+                  "reopen median \(median.formatted(.units(allowed: [.milliseconds]))).")
+            NSApp.terminate(nil)
+        }
     }
 
     static func checkOverlay(_ overlay: OverlayController, store: SessionStore, missing: [Shortcut]) {

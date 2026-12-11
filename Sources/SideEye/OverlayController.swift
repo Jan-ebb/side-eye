@@ -182,6 +182,8 @@ final class OverlayController {
     var onShowUsage: ((Source) -> Void)?
     private var usageWatch: AnyCancellable?
     var onShowSummarySettings: (() -> Void)?
+    /// C: grow into the cockpit, keeping this chat selected.
+    var onExpand: ((String?) -> Void)?
     var onInstallUpdate: (() -> Void)?
 
     var isShowing: Bool { sidebar.isVisible }
@@ -1559,6 +1561,8 @@ final class OverlayController {
                 if !event.isARepeat { UsageCenter.shared.refreshNow() }
             case "/":
                 beginSearch()
+            case "c":
+                if !event.isARepeat { onExpand?(nil) }
             default:
                 break
             }
@@ -1596,6 +1600,9 @@ final class OverlayController {
                     return true
                 case "d" where store.filter != .archive:
                     if !event.isARepeat { toggleDetails() }
+                    return true
+                case "c":
+                    if !event.isARepeat { onExpand?(store.selectedID) }
                     return true
                 case "0":
                     jumpByNumber()
@@ -1729,6 +1736,7 @@ final class OverlayController {
             case .search: beginSearch()
             case .undo: onUndo?()
             case .settings: onShowSettings?()
+            case .cockpit: onExpand?(target?.id ?? store.selectedID)
             case .laterUntil: break
             }
         }

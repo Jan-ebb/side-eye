@@ -198,14 +198,24 @@ final class DesktopProvider: @unchecked Sendable {
         return Session(
             id: "cursor:\(row.sessionId)", source: .cursor,
             title: displayTitle(row.title, fallback: isCloud ? "Cursor cloud agent" : "Cursor chat"),
-            detail: isCloud ? "Cloud agent" : "", status: status, updatedAt: updatedAt,
+            detail: cursorDetail(isCloud: isCloud, place: row.place), status: status, updatedAt: updatedAt,
             route: isCloud
                 ? agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/background-agent", id: row.sessionId, queryName: "bcId")
                 : agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/agent", id: row.sessionId),
             activityID: String(Int64(stamp)),
             reviewedBySource: status == .ready && row.unread != true ? true : nil,
-            completedAt: status == .ready ? updatedAt : nil
+            completedAt: status == .ready ? updatedAt : nil,
+            repository: row.place?.repository
         )
+    }
+
+    /// A local agent's folder, as Codex shows one; a cloud agent's repository after "Cloud agent".
+    static func cursorDetail(isCloud: Bool, place: CursorPlace?) -> String {
+        if isCloud {
+            let name = place?.repository?.split(separator: "/").last.map(String.init) ?? place?.folder
+            return name.map { "Cloud agent  ·  " + $0 } ?? "Cloud agent"
+        }
+        return place?.folder ?? ""
     }
 
     private func cursorLocalSessions(in database: ReadOnlyDatabase, since cutoff: Date) -> [Session] {
@@ -567,9 +577,45 @@ private struct CursorRoster: Decodable {
         let row: CursorRosterRow?
 
         init(from decoder: Decoder) throws {
-            row = try? CursorRosterRow(from: decoder)
+            var row = try? CursorRosterRow(from: decoder)
+            // Read on their own, so a folder written in an unknown shape costs the folder, not the chat.
+            row?.place = CursorPlace(from: decoder)
+            self.row = row
         }
     }
+}
+
+/// Where a Cursor agent works: its folder and the repository's remote.
+struct CursorPlace: Decodable, Equatable {
+    var workspace: String? = nil
+    var repoRoot: String? = nil
+    var remoteUrl: String? = nil
+
+    init(workspace: String? = nil, repoRoot: String? = nil, remoteUrl: String? = nil) {
+        self.workspace = workspace
+        self.repoRoot = repoRoot
+        self.remoteUrl = remoteUrl
+    }
+
+    init(from decoder: Decoder) {
+        let values = try? decoder.container(keyedBy: CodingKeys.self)
+        workspace = try? values?.decode(String.self, forKey: .workspace)
+        repoRoot = try? values?.decode(String.self, forKey: .repoRoot)
+        remoteUrl = try? values?.decode(String.self, forKey: .remoteUrl)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case workspace, repoRoot, remoteUrl
+    }
+
+    /// The folder's name: the repository's own, not a worktree's.
+    var folder: String? {
+        guard let path = repoRoot ?? workspace, path.hasPrefix("/") else { return nil }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty || name == "/" ? nil : name
+    }
+
+    var repository: String? { remoteUrl.flatMap(GitRemote.repository(fromURL:)) }
 }
 
 /// The list of cloud agents Cursor's agents window saves beside its roster.
@@ -617,6 +663,8 @@ struct CursorRosterRow: Decodable, Equatable {
     var subagentsWaiting: Bool? = nil
     var projectWorkersRunning: Bool? = nil
     var waitingWorkerIds: [String]? = nil
+    /// Read apart from the rest: see `CursorRoster.Entry`.
+    var place: CursorPlace? = nil
 
     var isDelegating: Bool { subagentsRunning == true || projectWorkersRunning == true }
     var hasHelperWaiting: Bool { subagentsWaiting == true || waitingWorkerIds?.isEmpty == false }

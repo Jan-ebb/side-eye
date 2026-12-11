@@ -4,6 +4,7 @@ import Foundation
 enum PaletteCommand: String, CaseIterable {
     case open, archive, later, laterUntil, pin, read, restore
     case previews, archiveRead, showAll, showFavorites, showLater, archiveList, jump, search, undo, settings
+    case cockpit
 }
 
 struct PaletteState: Equatable {
@@ -195,6 +196,8 @@ extension SessionStore {
             entry(.archiveList, "Go to Archive", key: nil, symbol: "arrow.right", keywords: "show archived restore"),
             entry(.jump, "Jump to row", key: "0", symbol: "number", keywords: "number row go"),
             entry(.search, "Search chats", key: "/", symbol: "magnifyingglass", keywords: "find filter"),
+            entry(.cockpit, "Open cockpit", key: "C", symbol: "rectangle.split.2x1",
+                  keywords: "expand half screen overview repos groups detail"),
             entry(.settings, "Settings", key: "⌘,", symbol: "gearshape", keywords: "preferences shortcuts"),
         ]
         // The other tabs; the next one shows Tab, the key that gets there. Going somewhere has one

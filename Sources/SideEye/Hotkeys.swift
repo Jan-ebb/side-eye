@@ -11,6 +11,7 @@ enum Shortcut: Int, CaseIterable {
     case jumpNumber
     case details
     case palette
+    case cockpit
     case one = 1, two, three, four, five, six, seven, eight, nine
 
     static let numbers = one.rawValue...nine.rawValue
@@ -23,6 +24,7 @@ enum Shortcut: Int, CaseIterable {
         case .jumpNumber: kVK_ANSI_0
         case .details: kVK_ANSI_D
         case .palette: kVK_ANSI_K
+        case .cockpit: kVK_ANSI_C
         case .one: kVK_ANSI_1
         case .two: kVK_ANSI_2
         case .three: kVK_ANSI_3
@@ -43,6 +45,7 @@ enum Shortcut: Int, CaseIterable {
         case .jumpNumber: "0"
         case .details: "D"
         case .palette: "K"
+        case .cockpit: "C"
         default: String(rawValue)
         }
     }

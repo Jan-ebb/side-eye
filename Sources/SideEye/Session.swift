@@ -84,6 +84,20 @@ struct Session: Identifiable, Codable, Equatable, Sendable {
     var completedAt: Date? = nil
     var stateSummary: String? = nil
     var isAutomationRun: Bool? = nil
+    /// The GitHub repository the chat works in, as "owner/name", where its app says. It tells the
+    /// cockpit which project a folder such as "hardware" belongs to.
+    var repository: String? = nil
+
+    /// The folder or repository the chat works in, by name, or nil when its app reports none. The apps
+    /// write it into `detail` in their own ways: Claude Code after where it runs ("Terminal  ·  side-eye"),
+    /// Codex, Antigravity and Cursor as the folder alone, a Cursor cloud agent after "Cloud agent", and
+    /// Grok Bot not at all.
+    var workspace: String? {
+        let place = detail.components(separatedBy: "  ·  ").last?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        let origins: Set<String> = ["", "Desktop", "Terminal", "Background agent", "Cloud agent", Self.linkDetail]
+        return origins.contains(place) ? nil : place
+    }
 
     func hasSameActivity(as other: Session) -> Bool {
         guard id == other.id, status == other.status else { return false }

@@ -144,6 +144,11 @@ final class SessionStore: ObservableObject {
     var missingArchiveCount: Int { max(0, hiddenCount - archiveRows.count) }
     private var activeRows: [SessionRow] { laterRows.isEmpty ? rows : rows.filter { !isDeferred($0.id) } }
     var attentionCount: Int { activeRows.lazy.filter(Self.needsAction).count }
+    /// Every chat the cockpit lists: all that is active, idle ones included, but not those inactive for
+    /// eight hours, which would bury the current work.
+    var cockpitRows: [SessionRow] { activeRows.filter { !$0.isStale } }
+    /// When a working chat started its turn: a steady order while it reports activity every few seconds.
+    func workingStart(_ id: String) -> Date? { workingSince[id] }
     /// How many chats the Inbox lists: everything active except idle chats, which it leaves out.
     var inboxCount: Int { activeRows.lazy.filter { SessionGroup($0) != .quiet }.count }
     func count(for filter: SessionFilter) -> Int {

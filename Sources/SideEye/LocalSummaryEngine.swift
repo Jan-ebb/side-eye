@@ -14,6 +14,8 @@ enum SummaryAnswer: Equatable, Sendable {
 
 /// A warm, app-owned model worker. Conversation data travels over a private Unix socket.
 actor LocalSummaryEngine {
+    /// One model in memory for the whole app: summaries and project sorting take turns with it.
+    static let shared = LocalSummaryEngine()
     private static let maximumSummaryLength = 135
     private static let idleSeconds: Double = 45
     /// Where llama.cpp's server can be, best first: inside this app, as the release download has it,
@@ -86,6 +88,95 @@ actor LocalSummaryEngine {
             failures = 0
         }
         return answer
+    }
+
+    /// Sorts chats into projects: each chat's number, from 1, to the project the model names for it.
+    /// Nil when the model could not be asked or gave no complete answer.
+    func sortProjects(_ chats: [ProjectHint], known: [String: [String]]) async -> [String: String]? {
+        let serverURL = Self.serverURL
+        guard !Task.isCancelled, !chats.isEmpty, Date() >= unavailableUntil,
+              let modelURL = SummaryModel.pinned.installed,
+              FileManager.default.isExecutableFile(atPath: serverURL.path),
+              let body = Self.projectRequest(chats, known: known) else { return nil }
+        idleTask?.cancel()
+        let worker: Worker
+        do {
+            worker = try workerSlot.worker(modelURL: modelURL, serverURL: serverURL)
+        } catch {
+            unavailableUntil = Date().addingTimeInterval(30)
+            return nil
+        }
+        activeRequests += 1
+        defer {
+            activeRequests -= 1
+            scheduleIdleExit()
+        }
+        let answer: [String: String]? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                guard worker.waitUntilReady(),
+                      let data = worker.curl(path: "/v1/chat/completions", body: body),
+                      let response = try? JSONDecoder().decode(Response.self, from: data),
+                      let choice = response.choices.first, choice.finish_reason == "stop",
+                      let content = choice.message.content else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: Self.projectAnswers(content))
+            }
+        }
+        if !worker.isRunning {
+            workerSlot.stop(ifCurrent: worker)
+            unavailableUntil = Date().addingTimeInterval(10)
+        }
+        return answer
+    }
+
+    static let projectInstructions = """
+    You sort a developer's AI agent chats into projects.
+    A project is a product, company, codebase or personal undertaking. Name it the way the developer would say it, in one or two words, by the product rather than the folder: folders "acme-api" and "acme-web" are both project "Acme".
+    A chat with a folder belongs to that folder's project.
+    A chat with no folder belongs to the project its title and summary mention. If they mention none, name the undertaking the chat is about.
+    Reuse a known project name, spelled exactly, whenever it fits.
+    Answer with each chat's number and its project.
+    """
+
+    /// The request: the chats numbered from 1, at most nine so their numbers sort in order, and an
+    /// answer held to one short name for each number.
+    static func projectRequest(_ chats: [ProjectHint], known: [String: [String]]) -> Data? {
+        guard (1...9).contains(chats.count) else { return nil }
+        var numbered: [String: [String: String]] = [:]
+        for (index, chat) in chats.enumerated() {
+            numbered[String(index + 1)] = [
+                "app": chat.app,
+                "folder": clipped(chat.folder, limit: 60),
+                "repository": clipped(chat.repository, limit: 80),
+                "title": clipped(chat.title, limit: 100),
+                "summary": clipped(chat.summary, limit: 200),
+            ].compactMapValues { $0 }
+        }
+        let input: [String: Any] = ["known projects": known, "chats": numbered]
+        guard let inputData = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
+              let inputText = String(data: inputData, encoding: .utf8) else { return nil }
+        let numbers = chats.indices.map { String($0 + 1) }
+        let name: [String: Any] = ["type": "string", "minLength": 1, "maxLength": 28]
+        let body: [String: Any] = [
+            "messages": [["role": "system", "content": projectInstructions],
+                         ["role": "user", "content": inputText]],
+            "temperature": 0,
+            "max_tokens": chats.count * 14 + 24,
+            "stream": false,
+            "cache_prompt": false,
+            "chat_template_kwargs": ["enable_thinking": false],
+            "json_schema": ["type": "object", "properties": Dictionary(uniqueKeysWithValues: numbers.map { ($0, name) }),
+                            "required": numbers, "additionalProperties": false] as [String: Any],
+        ]
+        return try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+    }
+
+    static func projectAnswers(_ content: String) -> [String: String]? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any] else { return nil }
+        let answers = object.compactMapValues { $0 as? String }
+        return answers.isEmpty ? nil : answers
     }
 
     func shutdown() async {

@@ -201,7 +201,7 @@ struct OverlayColors {
     }
 }
 
-private enum SessionVisualState {
+enum SessionVisualState {
     case review, input, working, read, quiet, stale, unavailable
 
     init(row: SessionRow) {
@@ -298,7 +298,7 @@ private struct CheckMark: Shape {
     }
 }
 
-private struct KeyCap: View {
+struct KeyCap: View {
     let key: String
     let colors: OverlayColors
     var prominent = false
@@ -316,7 +316,7 @@ private struct KeyCap: View {
     }
 }
 
-private extension SessionRow {
+extension SessionRow {
     var visualState: SessionVisualState { SessionVisualState(row: self) }
     var showsUnreadDot: Bool { isManuallyUnread && session.status != .ready }
 
@@ -361,7 +361,7 @@ private extension SessionRow {
     }
 }
 
-private struct RowTimestamp: View {
+struct RowTimestamp: View {
     let date: Date
     let now: Date
     let colors: OverlayColors
