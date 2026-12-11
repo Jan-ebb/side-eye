@@ -120,7 +120,9 @@ struct UsageView: View {
                 VStack(spacing: 0) {
                     ForEach(Array(reports.enumerated()), id: \.element.source) { index, report in
                         UsageBlock(report: report, fetching: center.running.contains(report.source),
-                                   colors: colors, now: now, showUsage: { showUsage(report.source) })
+                                   colors: colors, now: now, showUsage: { showUsage(report.source) },
+                                   retry: center.canRetry(report.source, now: now)
+                                       ? { center.retry(report.source) } : nil)
                         if index < reports.count - 1 {
                             Color.clear.frame(height: OverlayMetrics.groupGap).accessibilityHidden(true)
                         }
@@ -140,6 +142,8 @@ private struct UsageBlock: View {
     let colors: OverlayColors
     let now: Date
     let showUsage: () -> Void
+    /// Try again beside a failed fetch's note; nil while asking or while the server has asked to wait.
+    let retry: (() -> Void)?
 
     private let inset = OverlayMetrics.listInset + OverlayMetrics.rowInset
 
@@ -222,6 +226,22 @@ private struct UsageBlock: View {
                     .minimumScaleFactor(0.85)
                     .help(text)
                 Spacer(minLength: 0)
+                if failed, let retry {
+                    Button(action: retry) {
+                        Text("Try again")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(colors.primary)
+                            .padding(.horizontal, 8)
+                            .frame(height: 18)
+                            .background(colors.primary.opacity(colors.dark ? 0.12 : 0.07), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Ask \(UsageFetch.destination(report.source)) again")
+                    .accessibilityLabel("Try again")
+                    .accessibilityHint("Asks \(UsageFetch.destination(report.source)) for \(report.source.name)’s usage again")
+                }
             }
             .foregroundStyle(failed ? colors.usageWarningText : colors.secondary)
             .padding(.horizontal, inset)

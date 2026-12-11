@@ -107,7 +107,7 @@ enum UsageFetch {
             token = credentials?.token
         }
         if let expiry = credentials?.expiresAt, expiry < now {
-            throw Failure.refused("Claude Code’s sign-in has expired, open Claude Code to renew it")
+            throw Failure.refused("Claude Code’s sign-in expired, run Claude Code to renew it")
         }
         guard let token else { throw Failure.message("Claude Code is not signed in on this Mac") }
         var request = URLRequest(url: claudeUsageURL)
@@ -806,6 +806,19 @@ final class UsageCenter: ObservableObject {
         guard fixture == nil else { return }
         republish()
         for source in UsageFetch.sources where isOn(source) { refresh(source, force: false, within: Self.refreshInterval) }
+    }
+
+    /// Whether Try again, beside a failed fetch's note, can ask now: not while Side Eye is asking, and not
+    /// while the server has asked it to wait.
+    func canRetry(_ source: Source, now: Date = Date()) -> Bool {
+        fixture == nil && isOn(source) && !running.contains(source) && (notBefore[source].map { $0 <= now } ?? true)
+    }
+
+    /// Try again: asks at once. A refused or expired sign-in has left no token, so the app's sign-in is
+    /// read afresh, and one the app has renewed since is picked up.
+    func retry(_ source: Source) {
+        guard canRetry(source) else { return }
+        refresh(source, force: true)
     }
 
     func reports(now: Date = Date()) -> [UsageReport] {

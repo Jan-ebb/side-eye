@@ -908,6 +908,8 @@ enum SelfChecks {
         fixtureCenter.open()
         fixtureCenter.refreshNow()
         precondition(fixtureCenter.shown == [offered] && fixtureCenter.running.isEmpty)
+        precondition(!fixtureCenter.canRetry(.claude, now: now) && !center.canRetry(.cursor, now: now),
+                     "Try again asks nothing in the fixture windows or for a fetch that is switched off")
         precondition(UsageLayout.listHeight(fixtureCenter)
                      == UsageLayout.blockHeight(offered, fetching: false) + OverlayMetrics.listInset)
         checkUsageFetch(now: now, home: home)
