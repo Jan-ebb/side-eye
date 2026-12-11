@@ -738,15 +738,18 @@ struct CockpitView: View {
                 }
                 .padding(.horizontal, 6)
                 .padding(.bottom, 8)
+                .listScrollEnds()
             }
-            .onChange(of: model.selectedID) { _, _ in
-                if let key = Self.selectedKey(sections, model.selectedID) { proxy.scrollTo(key) }
+            .onChange(of: model.selectedID) { old, new in
+                guard let key = Self.selectedKey(sections, new) else { return }
+                ListScroll.scroll(proxy, to: ListScroll.target(in: Self.keys(sections), to: key,
+                                                               from: Self.selectedKey(sections, old)))
             }
             .onChange(of: model.grouping) { _, _ in
-                if let key = Self.selectedKey(sections, model.selectedID) { proxy.scrollTo(key, anchor: .center) }
+                revealSelection(sections, proxy)
             }
             .onAppear {
-                if let key = Self.selectedKey(sections, model.selectedID) { proxy.scrollTo(key, anchor: .center) }
+                revealSelection(sections, proxy)
             }
         }
     }
@@ -763,6 +766,15 @@ struct CockpitView: View {
         section.rows.enumerated().map { offset, row in
             ListItem(id: rowKey(section, row.id), row: row, position: start + offset + 1)
         }
+    }
+
+    private func revealSelection(_ sections: [CockpitSection], _ proxy: ScrollViewProxy) {
+        guard let key = Self.selectedKey(sections, model.selectedID) else { return }
+        ListScroll.scroll(proxy, to: ListScroll.reveal(in: Self.keys(sections), key, anchor: .center))
+    }
+
+    private static func keys(_ sections: [CockpitSection]) -> [String] {
+        sections.flatMap { section in section.rows.map { rowKey(section, $0.id) } }
     }
 
     private static func selectedKey(_ sections: [CockpitSection], _ id: String?) -> String? {

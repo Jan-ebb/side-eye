@@ -829,6 +829,11 @@ struct SidebarView: View {
         let nextID = store.nextActionID
         let blocks = ListBlock.blocks(from: items)
         let opensWithHeader = blocks.first?.header != nil
+        // What the keyboard can land on, in order: headers and the all-clear note are not rows.
+        let rowIDs = items.compactMap { item -> String? in
+            if case .row(let row, _) = item { return row.id }
+            return nil
+        }
         return ScrollViewReader { proxy in
             ScrollView {
                 // Each group is a section whose header stays pinned while you scroll through it.
@@ -859,25 +864,34 @@ struct SidebarView: View {
                 .padding(.horizontal, OverlayMetrics.listInset)
                 .padding(.top, opensWithHeader ? 0 : OverlayMetrics.listInset)
                 .padding(.bottom, OverlayMetrics.listInset)
+                .listScrollEnds()
             }
             .scrollBounceBehavior(.basedOnSize)
             .pointerViewport(in: pointer)
             // A permanent scroll bar (mouse attached, or "always show") takes a gutter that cuts the group
             // bands short of the edge. Row numbers and pinned bands already say where you are.
             .scrollIndicators(.never)
-            .onChange(of: keyboardTarget, initial: true) { _, id in
-                if let id { proxy.scrollTo(id) }
+            .onChange(of: keyboardTarget, initial: true) { old, id in
+                if let id { ListScroll.scroll(proxy, to: ListScroll.target(in: rowIDs, to: id, from: old)) }
             }
             .onChange(of: store.filter) {
-                if let id = keyboardTarget ?? items.first?.id { proxy.scrollTo(id, anchor: .top) }
+                revealTop(keyboardTarget, rowIDs, proxy)
             }
             .onChange(of: presentation) {
-                if let id = keyboardTarget ?? items.first?.id { proxy.scrollTo(id, anchor: .top) }
+                revealTop(keyboardTarget, rowIDs, proxy)
             }
             .onChange(of: store.showsAllSummaries) {
-                if let keyboardTarget { proxy.scrollTo(keyboardTarget) }
+                if let keyboardTarget {
+                    ListScroll.scroll(proxy, to: ListScroll.target(in: rowIDs, to: keyboardTarget, from: nil))
+                }
             }
         }
+    }
+
+    /// After the list itself changed: the keyboard's row at the top, or the very top of the list.
+    private func revealTop(_ keyboardTarget: String?, _ rowIDs: [String], _ proxy: ScrollViewProxy) {
+        guard let keyboardTarget else { return ListScroll.scroll(proxy, to: .init(id: ListScroll.top, anchor: .top)) }
+        ListScroll.scroll(proxy, to: ListScroll.reveal(in: rowIDs, keyboardTarget, anchor: .top))
     }
 
     private func sidebarRow(_ row: SessionRow, position: Int, isNext: Bool, keyboardTarget: String?,

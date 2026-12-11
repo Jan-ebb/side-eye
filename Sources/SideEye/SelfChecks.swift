@@ -113,6 +113,7 @@ enum SelfChecks {
         checkGrouping(now: now)
         checkPalette(now: now)
         checkCockpit(now: now)
+        checkListScroll()
         checkGrokWorking(now: now)
         checkLegacyMigration()
         checkClosedCodexDatabases(now: now)
@@ -380,6 +381,23 @@ enum SelfChecks {
     }
 
     /// First launch turns on "Open at login" only for an installed app, never for a copy macOS will discard.
+    private static func checkListScroll() {
+        let ids = ["a", "b", "c", "d"]
+        // The ends scroll all the way, so the first row brings back its header and the list's top inset.
+        precondition(ListScroll.target(in: ids, to: "a", from: "b") == .init(id: ListScroll.top, anchor: .top))
+        precondition(ListScroll.target(in: ids, to: "d", from: "c") == .init(id: ListScroll.bottom, anchor: .bottom))
+        // A step shows the row beyond, so the selection stays clear of the pinned header and of the edge.
+        precondition(ListScroll.target(in: ids, to: "b", from: "c") == .init(id: "a", anchor: nil))
+        precondition(ListScroll.target(in: ids, to: "c", from: "b") == .init(id: "d", anchor: nil))
+        precondition(ListScroll.target(in: ids, to: "b", from: "d") == .init(id: "a", anchor: nil))
+        precondition(ListScroll.target(in: ids, to: "c", from: nil) == .init(id: "c", anchor: nil))
+        precondition(ListScroll.target(in: ids, to: "c", from: "gone") == .init(id: "c", anchor: nil))
+        precondition(ListScroll.target(in: ids, to: "x", from: "a") == .init(id: "x", anchor: nil))
+        precondition(ListScroll.target(in: ["a"], to: "a", from: nil) == .init(id: ListScroll.top, anchor: .top))
+        precondition(ListScroll.reveal(in: ids, "a", anchor: .center) == .init(id: ListScroll.top, anchor: .top))
+        precondition(ListScroll.reveal(in: ids, "c", anchor: .center) == .init(id: "c", anchor: .center))
+    }
+
     private static func checkOpenAtLogin() {
         precondition(PreferencesModel.canOpenAtLogin(from: "/Applications/Side Eye.app")
                      && PreferencesModel.canOpenAtLogin(from: "/Users/sam/Applications/Side Eye.app"),
