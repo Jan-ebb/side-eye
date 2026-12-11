@@ -10,15 +10,22 @@ import ApplicationServices
 enum AntigravityJump {
     static var isAllowed: Bool { AXIsProcessTrusted() }
 
-    /// Asks for the permission. macOS shows its own request once; after that only its Privacy settings
-    /// can switch Side Eye on, so those are opened.
+    /// Asks for the permission. macOS shows its own request only while it has no entry for Side Eye, and
+    /// it keeps an entry it no longer honours: one left by a build with another signature, such as an
+    /// ad-hoc build from before releases were signed, shows as switched on in Privacy settings while
+    /// Side Eye is refused. So Side Eye's own entry is cleared first, and macOS asks afresh.
     @MainActor
-    static func askForAccess(firstTime: Bool) {
-        if firstTime {
-            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        } else if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(settings)
+    static func askForAccess() {
+        guard !isAllowed else { return }
+        if let id = Bundle.main.bundleIdentifier {
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", id]
+            reset.standardOutput = FileHandle.nullDevice
+            reset.standardError = FileHandle.nullDevice
+            if (try? reset.run()) != nil { reset.waitUntilExit() }
         }
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
     /// Brings Antigravity forward and, where Side Eye may, shows `chat` in it. False if Antigravity is

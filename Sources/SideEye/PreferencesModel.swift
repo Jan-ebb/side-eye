@@ -90,7 +90,7 @@ final class PreferencesModel: ObservableObject {
     /// Whether macOS has given Side Eye the Accessibility permission, and how to ask for it. Checks
     /// replace both, so they never put a request on screen.
     var accessibilityAllowed: () -> Bool = { AntigravityJump.isAllowed }
-    var askForAccessibility: (_ firstTime: Bool) -> Void = AntigravityJump.askForAccess(firstTime:)
+    var askForAccessibility: () -> Void = AntigravityJump.askForAccess
     private var isCheckingForUpdate = false
     private var updateTimer: Timer?
 
@@ -318,11 +318,9 @@ final class PreferencesModel: ObservableObject {
         sourceEnabled[.antigravity] == true && sourcePresent[.antigravity] == true
     }
 
-    /// macOS asks once. Later its Privacy settings are the only place to switch Side Eye on.
+    /// Every press asks macOS again, so a permission it stopped honouring can be given back from here.
     func allowAntigravityChats() {
-        let key = "antigravityAccessAsked"
-        askForAccessibility(defaults?.bool(forKey: key) != true)
-        defaults?.set(true, forKey: key)
+        askForAccessibility()
         refreshSystemState()
     }
 

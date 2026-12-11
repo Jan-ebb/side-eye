@@ -1879,23 +1879,26 @@ enum SelfChecks {
         // nothing is requested until someone presses Allow.
         final class Access: @unchecked Sendable {
             var allowed = false
-            var requests: [Bool] = []
+            var requests = 0
         }
         let access = Access()
         let settings = PreferencesModel(store: SessionStore(defaults: nil), defaults: defaults)
         settings.accessibilityAllowed = { access.allowed }
-        settings.askForAccessibility = { access.requests.append($0) }
+        settings.askForAccessibility = { access.requests += 1 }
         settings.refreshSystemState()
         precondition(!settings.offersAntigravityChats, "With Antigravity off nobody is asked about the permission")
         settings.setSource(.antigravity, enabled: true)
         precondition(settings.offersAntigravityChats == Source.antigravity.hasLocalData,
                      "The permission is offered where Antigravity is on this Mac and switched on")
-        precondition(access.requests.isEmpty && !settings.canOpenAntigravityChat, "Showing the offer requests nothing")
+        precondition(access.requests == 0 && !settings.canOpenAntigravityChat, "Showing the offer requests nothing")
+        // macOS can stop honouring a permission it once gave, so every press asks again.
         settings.allowAntigravityChats()
+        settings.allowAntigravityChats()
+        precondition(access.requests == 2 && !settings.canOpenAntigravityChat,
+                     "Each press asks macOS again, got \(access.requests)")
         access.allowed = true
         settings.allowAntigravityChats()
-        precondition(access.requests == [true, false] && settings.canOpenAntigravityChat,
-                     "macOS asks once; after that its settings are opened, got \(access.requests)")
+        precondition(settings.canOpenAntigravityChat, "Once macOS allows it, Settings says so")
     }
 
     private static func fixtureVarint(_ value: Int) -> [UInt8] {

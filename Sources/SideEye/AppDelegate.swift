@@ -322,6 +322,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay?.clearAttentionNudge()
         if RouteOpener.open(session.route) {
             store.acknowledge(session)
+            // Without Accessibility, Antigravity only comes to the front: say why it shows another chat.
+            if case .antigravity = session.route, !AntigravityJump.isAllowed {
+                overlay?.report("Allow Accessibility in Side Eye’s Settings to open the exact Antigravity chat")
+            }
         } else {
             overlay?.report("Couldn’t open this \(session.source.name) chat")
         }
