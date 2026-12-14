@@ -4,13 +4,14 @@ import SwiftUI
 
 private let fixtureMode = CommandLine.arguments.contains("--ui-check") ||
     CommandLine.arguments.contains("--cockpit-check") ||
-    CommandLine.arguments.contains("--settings-check") || CommandLine.arguments.contains("--welcome-check")
+    CommandLine.arguments.contains("--settings-check") || CommandLine.arguments.contains("--welcome-check") ||
+    CommandLine.arguments.contains("--board-check")
 
 /// The one call that still takes the front for an app without a Dock icon. Apple marks it as
 /// deprecated in favour of `activate()`, which asks and is refused; reaching it through a protocol
 /// keeps the build free of that warning.
 @MainActor
-private protocol FrontTaking {
+protocol FrontTaking {
     func activate(ignoringOtherApps flag: Bool)
 }
 extension NSApplication: FrontTaking {}
@@ -24,6 +25,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var welcomeWindow: NSWindow?
     private var overlay: OverlayController?
     private var cockpit: CockpitController?
+    private var board: BoardController?
+    /// Which of the sidebar, the cockpit and the board are on screen: working chats get fresh summaries
+    /// while any of them is.
+    private var watchers: Set<String> = []
     private var scanner: SessionScanner?
     private var hotkeys: Hotkeys?
     private var statusItem: NSStatusItem?
@@ -48,7 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let darkPreview = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_APPEARANCE"] == "dark"
             NSApp.appearance = NSAppearance(named: darkPreview ? .darkAqua : .aqua)
         }
-        NSApp.mainMenu = Self.mainMenu(target: self, settings: #selector(showSettings), quit: #selector(quit))
+        NSApp.mainMenu = Self.mainMenu(target: self, settings: #selector(showSettings), quit: #selector(quit),
+                                       board: #selector(openBoard))
 
         if CommandLine.arguments.contains("--settings-check") {
             loadSettingsFixture()
@@ -71,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onLaterMarked = { [weak self] in self?.toggleLater($0) }
         overlay.onShowWelcome = { [weak self] in self?.showWelcome() }
         overlay.onCheckForUpdates = { [weak self] in self?.checkForUpdates() }
-        overlay.onWatching = { [weak self] in self?.scanner?.setWatching($0) }
+        overlay.onWatching = { [weak self] in self?.watch("sidebar", $0) }
         overlay.onQuit = { NSApp.terminate(nil) }
         overlay.onRestoreArchived = { [weak self] in self?.restoreArchived($0) }
         overlay.onArchiveRead = { [weak self] in self?.archiveRead() }
@@ -96,7 +102,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cockpit.onTogglePin = { [weak overlay] in overlay?.togglePin($0) }
         cockpit.onUndo = { [weak self] in self?.undoHide() }
         cockpit.onShowSettings = { [weak self] in self?.showSettings() }
-        cockpit.onWatching = { [weak self] in self?.scanner?.setWatching($0) }
+        cockpit.onWatching = { [weak self] in self?.watch("cockpit", $0) }
+        cockpit.onBoard = { [weak self] in self?.openBoard() }
+        let board = BoardController(store: store, defaults: placementDefaults, projects: cockpit.projects,
+                                    briefs: cockpit.briefs, remembersFrame: !fixtureMode)
+        self.board = board
+        board.onOpen = { [weak self] in self?.open($0) }
+        board.onHide = { [weak self] sessions in
+            if sessions.count == 1 { self?.hide(sessions[0]) } else { self?.hide(sessions) }
+        }
+        board.onLater = { [weak self] sessions in
+            if sessions.count == 1 { self?.toggleLater(sessions[0]) } else { self?.toggleLater(sessions) }
+        }
+        board.onShowSettings = { [weak self] in self?.showSettings() }
+        board.onReport = { [weak overlay] in overlay?.report($0) }
+        board.onTogglePin = { [weak overlay] in overlay?.togglePin($0) }
+        board.onUndo = { [weak self] in self?.undoHide() }
+        board.onWatching = { [weak self] in self?.watch("board", $0) }
         cockpit.onCollapse = { [weak self] id in
             guard let self, let overlay = self.overlay else { return }
             overlay.show(keyboard: true)
@@ -134,6 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfChecks.checkCockpitWindow(cockpit, store: store)
             return
         }
+        if CommandLine.arguments.contains("--board-check") {
+            SelfChecks.checkBoardWindow(board, store: store)
+            return
+        }
         if CommandLine.arguments.contains("--ui-check") {
             overlay.start(edgeVisible: true)
             SelfChecks.checkOverlay(overlay, store: store, missing: hotkeys?.unavailable ?? [])
@@ -148,7 +174,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
         self.scanner = scanner
         scanner.start()
+        if !watchers.isEmpty { scanner.setWatching(true) }
         UsageCenter.shared.start()
+        board.restoreIfNeeded()
         showWelcomeOnFirstRun()
         preferences.startUpdateChecks()
         wakeToken = NSWorkspace.shared.notificationCenter.addObserver(
@@ -163,7 +191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let wakeToken { NSWorkspace.shared.notificationCenter.removeObserver(wakeToken) }
     }
 
+    /// A click on the Dock icon, which Side Eye has while the board is open, brings the board back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        board?.show()
+        return true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        board?.prepareForTermination()
         guard let scanner else { return .terminateNow }
         Task {
             await scanner.shutdown()
@@ -178,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let entries: [(String, Selector?, String)] = [
             ("Show chats", #selector(showSessions), ""),
             ("Open Cockpit", #selector(openCockpit), ""),
+            ("Open Board", #selector(openBoard), "b"),
             ("Show Archive", #selector(showArchive), ""),
             ("Add chat link…", #selector(addSessionLink), ""),
             ("Show Usage", #selector(showUsage), ""),
@@ -442,6 +478,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showSessions() { overlay?.show(keyboard: true) }
     @objc private func openCockpit() { showCockpit(selecting: nil) }
+    @objc private func openBoard() {
+        overlay?.close()
+        cockpit?.close()
+        board?.show()
+    }
+
+    private func watch(_ who: String, _ on: Bool) {
+        if on { watchers.insert(who) } else { watchers.remove(who) }
+        scanner?.setWatching(!watchers.isEmpty)
+    }
     @objc private func showArchive() { overlay?.showArchive() }
     @objc private func showUsage() { overlay?.showUsage() }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -503,11 +549,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// An accessory app shows no menu bar at the top of the screen, yet AppKit still routes ⌘V, ⌘A, ⌘W
     /// and ⌘Q in windows and alerts through `NSApp.mainMenu`.
-    static func mainMenu(target: AnyObject?, settings: Selector, quit: Selector) -> NSMenu {
+    static func mainMenu(target: AnyObject?, settings: Selector, quit: Selector, board: Selector? = nil) -> NSMenu {
         let bar = NSMenu()
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Side Eye")
+        if let board {
+            let boardItem = NSMenuItem(title: "Open Board", action: board, keyEquivalent: "b")
+            boardItem.target = target
+            appMenu.addItem(boardItem)
+        }
         let settingsItem = NSMenuItem(title: "Settings", action: settings, keyEquivalent: ",")
         settingsItem.target = target
         appMenu.addItem(settingsItem)
@@ -535,6 +586,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        let fullScreen = NSMenuItem(title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.control, .command]
+        windowMenu.addItem(fullScreen)
         windowItem.submenu = windowMenu
         bar.addItem(windowItem)
 

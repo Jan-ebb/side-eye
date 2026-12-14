@@ -229,10 +229,8 @@ final class CockpitController {
     let projects: ProjectSorter
     let briefs: CodexBriefs
     private let panel = CockpitPanel()
-    private let reader = SessionEvidenceReader()
+    private let loader: EvidenceLoader
     private let defaults: UserDefaults?
-    private var queue: [Session] = []
-    private var worker: Task<Void, Never>?
     private var rowsWatch: AnyCancellable?
     private var sortWatch: AnyCancellable?
     private var briefWatch: AnyCancellable?
@@ -249,6 +247,8 @@ final class CockpitController {
     var onShowSettings: (() -> Void)?
     /// C: back to the sidebar, with this chat selected.
     var onCollapse: ((String?) -> Void)?
+    /// B: the board, a window to keep open.
+    var onBoard: (() -> Void)?
     var onWatching: ((Bool) -> Void)?
     /// False while the scripted checks run, so a real click or app switch cannot close the cockpit mid-check.
     var closesWhenLeft = true
@@ -264,6 +264,7 @@ final class CockpitController {
         self.store = store
         self.defaults = defaults
         model = CockpitModel(defaults: defaults)
+        loader = EvidenceLoader(model: model, defaults: defaults)
         self.projects = projects ?? ProjectSorter.live(defaults: defaults)
         self.briefs = briefs ?? CodexBriefs(defaults: defaults)
         let view = CockpitView(store: store, model: model, projects: self.projects, briefs: self.briefs,
@@ -316,7 +317,8 @@ final class CockpitController {
 
     /// Asks Codex about chats with something new. With the cockpit open, chats with no brief yet too.
     func refreshBriefs() {
-        briefs.focusID = model.selectedID
+        // The board, when it is open, keeps its own selection first in line.
+        if isShowing { briefs.focusID = model.selectedID }
         briefs.refresh(store.cockpitRows.map(\.session), all: isShowing)
     }
 
@@ -373,7 +375,7 @@ final class CockpitController {
         rowsWatch = nil
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
-        queue.removeAll()
+        loader.cancel()
         model.query = nil
         model.prune(keeping: Set(store.cockpitRows.map(\.id)))
         onWatching?(false)
@@ -440,30 +442,8 @@ final class CockpitController {
 
     // MARK: Evidence
 
-    /// Reads chats one at a time off the main thread, the selected one first, so the keys never wait.
     private func requestEvidence(for sessions: [Session], first: Bool = false) {
-        let missing = sessions.filter { !model.hasEvidence($0) }
-        guard !missing.isEmpty else { return }
-        let ids = Set(missing.map(\.id))
-        queue.removeAll { ids.contains($0.id) }
-        if first { queue.insert(contentsOf: missing, at: 0) } else { queue.append(contentsOf: missing) }
-        if let selected = model.selectedID, let index = queue.firstIndex(where: { $0.id == selected }), index > 0 {
-            queue.insert(queue.remove(at: index), at: 0)
-        }
-        guard worker == nil else { return }
-        let reader = self.reader
-        worker = Task { [weak self] in
-            while let self, !self.queue.isEmpty {
-                let session = self.queue.removeFirst()
-                guard !self.model.hasEvidence(session) else { continue }
-                let includeTranscript = self.defaults?.bool(forKey: SessionSummaryProvider.preferenceKey) ?? false
-                let evidence = await Task.detached(priority: .userInitiated) {
-                    reader.read(session, includeTranscript: includeTranscript)
-                }.value
-                self.model.store(evidence, key: CockpitModel.evidenceKey(session), for: session.id)
-            }
-            self?.worker = nil
-        }
+        loader.request(sessions, first: first)
     }
 
     // MARK: Checks
@@ -566,6 +546,7 @@ final class CockpitController {
         case "g": model.cycleGrouping(backward: shift); keepSelectionVisible()
         case "/": startSearch()
         case "c": let id = model.selectedID; close(); onCollapse?(id)
+        case "b": close(); onBoard?()
         case "o": if let row = selectedRow { open(row.session) }
         case "e": if !event.isARepeat { archiveSelection() }
         case "l": if !event.isARepeat, let row = selectedRow { onLater?(row.session) }
@@ -592,6 +573,49 @@ final class CockpitController {
         rememberIndex()
         if let id = model.selectedID, let session = store.session(id: id) { requestEvidence(for: [session], first: true) }
     }
+}
+
+/// Reads chats' latest request, reply and pending action one at a time off the main thread, the selected
+/// one first, so the keys never wait. The cockpit and the board each keep one.
+@MainActor
+final class EvidenceLoader {
+    private let model: CockpitModel
+    private let defaults: UserDefaults?
+    private let reader = SessionEvidenceReader()
+    private var queue: [Session] = []
+    private var worker: Task<Void, Never>?
+
+    init(model: CockpitModel, defaults: UserDefaults?) {
+        self.model = model
+        self.defaults = defaults
+    }
+
+    func request(_ sessions: [Session], first: Bool = false) {
+        let missing = sessions.filter { !model.hasEvidence($0) }
+        guard !missing.isEmpty else { return }
+        let ids = Set(missing.map(\.id))
+        queue.removeAll { ids.contains($0.id) }
+        if first { queue.insert(contentsOf: missing, at: 0) } else { queue.append(contentsOf: missing) }
+        if let selected = model.selectedID, let index = queue.firstIndex(where: { $0.id == selected }), index > 0 {
+            queue.insert(queue.remove(at: index), at: 0)
+        }
+        guard worker == nil else { return }
+        let reader = self.reader
+        worker = Task { [weak self] in
+            while let self, !self.queue.isEmpty {
+                let session = self.queue.removeFirst()
+                guard !self.model.hasEvidence(session) else { continue }
+                let includeTranscript = self.defaults?.bool(forKey: SessionSummaryProvider.preferenceKey) ?? false
+                let evidence = await Task.detached(priority: .userInitiated) {
+                    reader.read(session, includeTranscript: includeTranscript)
+                }.value
+                self.model.store(evidence, key: CockpitModel.evidenceKey(session), for: session.id)
+            }
+            self?.worker = nil
+        }
+    }
+
+    func cancel() { queue.removeAll() }
 }
 
 // MARK: - View
@@ -898,6 +922,7 @@ struct CockpitView: View {
             if full && briefs.isEnabled { hint("R", "Rebrief") }
             if full { hint("Space", "Scroll") }
             Spacer(minLength: 8)
+            if full { hint("B", "Board") }
             hint("C", "Sidebar"); hint("esc", "Close")
         }
     }
@@ -987,7 +1012,7 @@ private struct CockpitRow: View {
     }
 }
 
-private struct CockpitDetail: View {
+struct CockpitDetail: View {
     let row: SessionRow
     let evidence: SessionEvidence?
     let loading: Bool

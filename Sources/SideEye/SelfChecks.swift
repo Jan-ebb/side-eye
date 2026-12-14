@@ -793,8 +793,12 @@ enum SelfChecks {
                                        quit: #selector(NSApplication.terminate(_:)))
         let keys = bar.items.compactMap(\.submenu).flatMap(\.items)
             .filter { !$0.isSeparatorItem }.map(\.keyEquivalent)
-        precondition(keys == [",", "q", "z", "z", "x", "c", "v", "a", "w"],
-                     "The hidden main menu should carry the standard app, edit and close shortcuts")
+        precondition(keys == [",", "q", "z", "z", "x", "c", "v", "a", "w", "m", "f"],
+                     "The hidden main menu should carry the standard app, edit, window and full screen shortcuts")
+        let withBoard = AppDelegate.mainMenu(target: nil, settings: #selector(NSWindow.orderFront(_:)),
+                                             quit: #selector(NSApplication.terminate(_:)),
+                                             board: #selector(NSWindow.orderFront(_:)))
+        precondition(withBoard.items.first?.submenu?.items.first?.title == "Open Board")
     }
 
     /// The Usage tab reads each app's own record of its quota from invented files laid out as the apps
@@ -2256,6 +2260,63 @@ enum SelfChecks {
         precondition(model.grouping == .app)
         checkProjects(now: now)
         checkBriefs(now: now)
+        checkBoard(now: now)
+    }
+
+    /// The board's columns follow each chat's state, and a card says each thing once.
+    private static func checkBoard(now: Date) {
+        let fixtures = cockpitFixtures(now: now)
+        let rows = fixtures.map { SessionRow(session: $0, needsReview: $0.status == .ready && $0.id != "usage") }
+        let lanes = BoardController.lanes(rows)
+        precondition(lanes.map(\.column) == BoardColumn.allCases, "Every column shows, empty or not")
+        precondition(lanes.map { $0.rows.map(\.id) } ==
+                     [["sync", "auth", "pill"], ["billing"], ["onboarding", "graph", "usage"], ["digest", "limits"]],
+                     "\(lanes.map { $0.rows.map(\.id) })")
+        precondition(BoardController.lanes([])[1].rows.isEmpty)
+        precondition(BoardCard.repeats("Claude is backfilling 90 days of mail in batches…",
+                                       "Claude is backfilling 90 days of mail in batches of 500."))
+        precondition(!BoardCard.repeats("Paused before the migration, waiting for your OK.",
+                                        "Rounding fix ready, migration waits for your OK"))
+        precondition(!BoardCard.repeats("Anything", nil))
+
+        // Keys, as the board reads them.
+        typealias Press = BoardAction.Press
+        func action(_ press: Press, chord: String? = nil) -> BoardAction? { BoardAction.action(for: press, chord: chord) }
+        precondition(action(Press(code: 38, text: "j")) == .moveDown)
+        precondition(action(Press(code: 38, text: "J", shift: true)) == .markDown)
+        precondition(action(Press(code: 126, text: "", shift: true)) == .markUp)
+        precondition(action(Press(code: 125, text: "", option: true)) == .columnBottom)
+        precondition(action(Press(code: 44, text: "?", shift: true)) == .help, "? should open the shortcuts")
+        precondition(action(Press(code: 44, text: "/")) == .filter)
+        precondition(action(Press(code: 21, text: "$", shift: true)) == .toggleIdle, "⇧4 goes by key, not symbol")
+        precondition(action(Press(code: 40, text: "k", command: true)) == .palette)
+        precondition(action(Press(code: 8, text: "C", command: true, shift: true)) == .copyBrief)
+        precondition(action(Press(code: 0, text: "a", command: true)) == .markAll)
+        precondition(action(Press(code: 13, text: "w", command: true)) == nil, "⌘W should reach the menu")
+        precondition(action(Press(code: 3, text: "f", command: true, control: true)) == nil, "⌃⌘F should reach the menu")
+        precondition(action(Press(code: 53, text: "\u{1b}")) == .escape)
+        precondition(action(Press(code: 49, text: " ")) == .peek)
+        precondition(action(Press(code: 13, text: "w"), chord: "g") == .goWorking)
+        precondition(action(Press(code: 34, text: "i"), chord: "g") == .goIdle)
+        precondition(action(Press(code: 7, text: "x"), chord: "g") == nil)
+        // Every command has a key, and no two share one: Esc alone does two things, in turn.
+        var seen: [String: BoardAction] = [:]
+        for command in BoardAction.allCases {
+            precondition(!command.keys.isEmpty, "\(command) needs a key")
+            for keys in command.keys {
+                let name = keys.joined(separator: " ")
+                if let other = seen[name], !(Set([other, command]) == [.escape, .clearMarks]) {
+                    preconditionFailure("\(other) and \(command) share \(name)")
+                }
+                seen[name] = command
+            }
+        }
+        // The palette's matching.
+        precondition(BoardAction.score("arch", "Archive 2 chats") == 0)
+        precondition(BoardAction.score("later", "Move to Later") == 1)
+        precondition(BoardAction.score("gtw", "Go to Working") == 3)
+        precondition(BoardAction.score("zzz", "Archive") == nil)
+        precondition(BoardAction.score("", "Anything") == 0)
     }
 
     private static func checkBriefs(now: Date) {
@@ -2984,8 +3045,8 @@ enum SelfChecks {
 
     /// `--cockpit-check`: opens the cockpit on sample chats from several repos, drives it with keys, and
     /// draws it into SIDE_EYE_PREVIEW_DIRECTORY when that is set.
-    static func checkCockpitWindow(_ cockpit: CockpitController, store: SessionStore) {
-        let now = Date()
+    /// The chats the cockpit and board checks show: one of each state, across apps and projects.
+    static func cockpitFixtures(now: Date) -> [Session] {
         func chat(_ id: String, _ source: Source, _ title: String, _ detail: String, _ status: SessionStatus,
                   ago: TimeInterval, _ summary: String? = nil) -> Session {
             Session(id: id, source: source, title: title, detail: detail, status: status,
@@ -3012,6 +3073,12 @@ enum SelfChecks {
             chat("digest", .grok, "Weekly research digest", "", .idle, ago: 5_400,
                  "The digest covers three papers on long-context retrieval."),
         ]
+        return fixtures
+    }
+
+    static func checkCockpitWindow(_ cockpit: CockpitController, store: SessionStore) {
+        let now = Date()
+        let fixtures = cockpitFixtures(now: now)
         store.ingest(fixtures)
         if let usage = fixtures.first(where: { $0.id == "usage" }) { store.markRead(usage) }
         var opened: [String] = []
@@ -3118,6 +3185,188 @@ enum SelfChecks {
             let median = reopenings.sorted()[reopenings.count / 2]
             print("Cockpit checks passed. First open \(first.formatted(.units(allowed: [.milliseconds]))), " +
                   "reopen median \(median.formatted(.units(allowed: [.milliseconds]))).")
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// The board: a column per state, arrows across and down the columns, and a Dock icon only while open.
+    static func checkBoardWindow(_ board: BoardController, store: SessionStore) {
+        let fixtures = cockpitFixtures(now: Date())
+        store.ingest(fixtures)
+        if let usage = fixtures.first(where: { $0.id == "usage" }) { store.markRead(usage) }
+        var opened: [String] = []
+        board.onOpen = { opened.append($0.id) }
+        board.onHide = { store.hide($0) }
+        board.onUndo = { _ = store.undoHide() }
+        let previewDirectory = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_DIRECTORY"].map {
+            URL(fileURLWithPath: $0)
+        }
+        if let previewDirectory {
+            try? FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        }
+
+        Task {
+            precondition(NSApp.activationPolicy() == .accessory, "Side Eye starts as a menu-bar app")
+            board.show(activate: false)
+            precondition(board.isShowing && NSApp.activationPolicy() == .regular,
+                         "The open board should give Side Eye a Dock icon")
+            let lanes = board.lanes.map { $0.rows.map(\.id) }
+            precondition(lanes == [["sync", "auth", "pill"], ["billing"], ["onboarding", "graph", "usage"], ["digest", "limits"]],
+                         "Each chat should sit in its state's column, the latest first and read replies last: \(lanes)")
+            precondition(board.model.selectedID == "billing", "The board should open on what needs you")
+            for _ in 0..<60 where board.briefs.brief(for: "billing") == nil || !board.briefs.updating.isEmpty {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            precondition(board.briefs.brief(for: "billing") != nil, "The open board should brief its chats")
+
+            board.sendTestKey("\u{f703}", code: 124)
+            precondition(board.model.selectedID == "onboarding", "→ should reach the next column")
+            board.sendTestKey("\u{f701}", code: 125)
+            precondition(board.model.selectedID == "graph", "↓ should move down the column")
+            board.sendTestKey("\u{f702}", code: 123)
+            precondition(board.model.selectedID == "billing", "← should keep about the same height")
+            board.sendTestKey("\u{f702}", code: 123)
+            precondition(board.model.selectedID == "sync", "← should reach the first column")
+            board.sendTestKey("\u{f702}", code: 123)
+            precondition(board.model.selectedID == "sync", "← should stop at the first column")
+            board.sendTestKey("j", code: 38)
+            precondition(board.model.selectedID == "auth", "J should move down")
+
+            board.sendTestKey("\r", code: 36)
+            precondition(opened == ["auth"], "Return should open the selected chat: \(opened)")
+            precondition(board.isShowing, "Opening a chat should leave the board open")
+            board.sendTestKey("e", code: 14)
+            try? await Task.sleep(for: .milliseconds(150))
+            precondition(!board.lanes[0].rows.contains { $0.id == "auth" }, "E should archive the selected chat")
+            precondition(board.model.selectedID == "pill", "Archiving should select the card that took its place")
+            board.sendTestKey("z", code: 6)
+            try? await Task.sleep(for: .milliseconds(150))
+            precondition(board.lanes[0].rows.contains { $0.id == "auth" }, "Z should undo")
+
+            // Keys that arrive through the app, as typing does: ⌘K reaches the board before the menus, ⌘W
+            // the menus.
+            if board.sendThroughApp("k", code: 40, flags: .command) {
+                precondition(board.board.palette != nil, "⌘K through the app should open the palette")
+                _ = board.sendThroughApp("\u{1b}", code: 53)
+                precondition(board.board.palette == nil, "Esc through the app should close the palette")
+                _ = board.sendThroughApp("?", code: 44, flags: .shift)
+                precondition(board.board.showsHelp, "? through the app should open the shortcuts")
+                _ = board.sendThroughApp("\u{1b}", code: 53)
+                precondition(!board.board.showsHelp)
+                print("Keys through the app reached the board.")
+            } else {
+                print("The board was not the key window; keys through the app were not checked.")
+            }
+
+            // X and ⇧↑ select; ⌘K, a few letters and Return archive the selection at once.
+            precondition(board.model.selectedID == "pill")
+            board.sendTestKey("x", code: 7)
+            board.sendTestKey("\u{f700}", code: 126, flags: .shift)
+            precondition(board.board.marked == ["pill", "auth"] && board.model.selectedID == "auth",
+                         "X and ⇧↑ should select: \(board.board.marked)")
+            board.sendTestKey("k", code: 40, flags: .command)
+            precondition(board.board.palette != nil, "⌘K should open the palette")
+            for (character, code) in [("a", 0), ("r", 15), ("c", 8), ("h", 4)] as [(String, UInt16)] {
+                board.sendTestKey(character, code: code)
+            }
+            let first = board.paletteItems(board.board.palette?.query ?? "").first
+            precondition(first == .action(.archive, title: "Archive 2 chats"), "\(String(describing: first))")
+            try? await Task.sleep(for: .milliseconds(200))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-palette.png")) }
+            board.sendTestKey("\r", code: 36)
+            try? await Task.sleep(for: .milliseconds(150))
+            precondition(board.board.palette == nil && board.lanes[0].rows.map(\.id) == ["sync"] && board.board.marked.isEmpty,
+                         "Running Archive should archive both: \(board.lanes[0].rows.map(\.id))")
+            board.sendTestKey("z", code: 6, flags: .command)
+            try? await Task.sleep(for: .milliseconds(150))
+            precondition(board.lanes[0].rows.count == 3, "⌘Z should bring both back")
+
+            // The palette finds chats too, and goes to them.
+            board.sendTestKey("k", code: 40, flags: .command)
+            for (character, code) in [("d", 2), ("i", 34), ("g", 5), ("e", 14), ("s", 1)] as [(String, UInt16)] {
+                board.sendTestKey(character, code: code)
+            }
+            let items = board.paletteItems("diges")
+            guard let chat = items.firstIndex(where: { if case .chat(let row, _) = $0 { return row.id == "digest" }; return false }) else {
+                preconditionFailure("The palette should find the digest chat: \(items.map(\.id))")
+            }
+            board.board.palette?.index = chat
+            board.sendTestKey("\r", code: 36)
+            precondition(board.model.selectedID == "digest", "Return on a chat should go to it")
+
+            // G then a letter goes to a column; N walks what needs you.
+            board.sendTestKey("g", code: 5)
+            precondition(board.board.chord == "g")
+            try? await Task.sleep(for: .milliseconds(150))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-chord.png")) }
+            board.sendTestKey("w", code: 13)
+            precondition(board.model.selectedID == "sync" && board.board.chord == nil, "G W should go to Working")
+            var walked: [String] = []
+            for _ in 0..<4 {
+                board.sendTestKey("n", code: 45)
+                walked.append(board.model.selectedID ?? "")
+            }
+            precondition(walked == ["billing", "onboarding", "graph", "billing"], "N should walk what needs you: \(walked)")
+            board.sendTestKey("\u{f701}", code: 125, flags: .option)
+            precondition(board.model.selectedID == "billing", "⌥↓ in a one-card column stays")
+
+            // / filters every column as you type; Return keeps it, Esc clears it.
+            board.sendTestKey("/", code: 44)
+            for (character, code) in [("r", 15), ("o", 31), ("c", 8), ("k", 40), ("y", 16)] as [(String, UInt16)] {
+                board.sendTestKey(character, code: code)
+            }
+            precondition(board.board.filter == "rocky" && board.board.typing)
+            precondition(Set(board.visibleLanes.flatMap(\.rows).map(\.id)) == ["sync", "graph", "limits"],
+                         "\(board.visibleLanes.flatMap(\.rows).map(\.id))")
+            precondition(board.model.selectedID == "sync", "A filter should move the focus to a match")
+            board.sendTestKey("\r", code: 36)
+            precondition(!board.board.typing && board.board.filter == "rocky")
+            board.sendTestKey("j", code: 38)
+            precondition(board.model.selectedID == "sync", "J in a one-card column stays")
+            board.sendTestKey("\u{1b}", code: 53)
+            precondition(board.board.filter == nil, "Esc should clear the filter first")
+
+            // ⇧4 hides Idle and shows it again; ⌘A selects every card on screen.
+            board.sendTestKey("$", code: 21, flags: .shift)
+            precondition(board.board.hidden == [.idle] && board.visibleLanes.count == 3)
+            board.sendTestKey("$", code: 21, flags: .shift)
+            precondition(board.board.hidden.isEmpty)
+            board.sendTestKey("a", code: 0, flags: .command)
+            precondition(board.board.marked.count == fixtures.count, "⌘A should select all: \(board.board.marked.count)")
+            try? await Task.sleep(for: .milliseconds(200))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-selected.png")) }
+            board.sendTestKey("\u{1b}", code: 53)
+            precondition(board.board.marked.isEmpty && board.model.selectedID != nil, "Esc should clear the selection before the focus")
+
+            // ? lists every shortcut; Space hides and shows the detail.
+            board.sendTestKey("?", code: 44, flags: .shift)
+            precondition(board.board.showsHelp)
+            try? await Task.sleep(for: .milliseconds(200))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-help.png")) }
+            board.sendTestKey("e", code: 14)
+            precondition(board.board.showsHelp && board.lanes.flatMap(\.rows).count == fixtures.count,
+                         "Keys under the sheet should do nothing")
+            board.sendTestKey("\u{1b}", code: 53)
+            precondition(!board.board.showsHelp)
+            let peek = board.board.peek
+            board.sendTestKey(" ", code: 49)
+            precondition(board.board.peek != peek)
+            board.sendTestKey(" ", code: 49)
+            board.sendTestKey("g", code: 5)
+            board.sendTestKey("r", code: 15)
+            precondition(board.model.selectedID == "onboarding")
+
+            try? await Task.sleep(for: .milliseconds(400))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board.png")) }
+            board.sendTestKey("\u{1b}", code: 53)
+            precondition(board.model.selectedID == nil && board.isShowing, "Esc should only clear the selection")
+            try? await Task.sleep(for: .milliseconds(200))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-unselected.png")) }
+
+            board.close()
+            precondition(!board.isShowing && NSApp.activationPolicy() == .accessory,
+                         "Closing the board should take the Dock icon away again")
+            print("Board checks passed.")
             NSApp.terminate(nil)
         }
     }

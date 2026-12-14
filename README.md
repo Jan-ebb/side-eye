@@ -176,6 +176,7 @@ The cockpit is the sidebar grown to half the screen: every current chat, grouped
 | E, or Delete | Archive the selected chat. L moves it to Later, F favorites it, ⌘U marks it read or unread, Z undoes. |
 | R | Have Codex brief the selected chat again now. |
 | C | Back to the sidebar, with the same chat selected. |
+| B | Open the [board](#board) in place of the cockpit. |
 | Esc | Close the cockpit. |
 
 #### Codex briefs
@@ -186,6 +187,35 @@ A brief says what a chat is, where it stands and what that means for you, so a g
 - **How it grows.** Codex gets the previous brief with each new turn and rewrites it, so the story covers the whole chat, not just the last reply. For Codex and Claude Code chats it also sees up to ten of your earlier requests.
 - **When it updates.** When a chat finishes a turn or asks for you, even with the cockpit closed, and every four minutes at most while an agent works. Opening the cockpit briefs every current chat that has none yet. Codex takes half a minute or so per brief, two at a time, the selected chat first, and at most 60 an hour. Until a new one arrives, the old brief stays, marked as being of an earlier turn.
 - **What it costs.** Each brief is one request of about 13,000 tokens to `gpt-6-luna` at low effort, counted against your Codex plan. Briefs are kept in `~/Library/Application Support/Side Eye/Briefs.json`.
+
+### Board
+
+The board is a window to keep open, full screen on its own Space if you like, that sorts every current chat into a column by state, like a Kanban board: **Working**, **Needs you**, **Review** and **Idle**. Cards move between columns by themselves as agents start, ask for you and finish. Choose **Open Board** from the menu bar icon (⌘B while its menu is open), or press B in the cockpit.
+
+- **Cards.** Each card shows the chat's app, project, title and how long ago it last changed, then the Codex brief's headline or the local summary, and with Codex briefs on, what is happening **Now**. Unread replies carry a dot and come first in Review.
+- **Detail.** The card in focus shows the same detail as in the cockpit beside the columns. Space hides it and shows it again, and the board remembers which. Narrow windows scroll the columns sideways.
+- **An app while it is open.** While the board is open Side Eye has a Dock icon and a place in ⌘Tab, and ⌃⌘F or the green button makes it full screen. Closing the board makes Side Eye a menu-bar app again. If the board is open when Side Eye quits, it opens again, full screen if it was, the next time Side Eye starts.
+- **Live.** While the board can be seen, working chats get fresh summaries as they would in the open sidebar, and with Codex briefs on, every current chat is briefed as it changes. Behind other windows or minimized, it stops asking for them.
+
+#### Board keys
+
+The board is built to be driven from the keyboard, the way Linear is. **⌘K** opens a command palette that finds any command by name, and any chat by its title or project; it says what a command will act on, such as **Archive 3 chats**, and Return on a chat goes to it (⌘Return opens it in its app). **?** shows every shortcut. The palette, the sheet and the keys all come from one list, so what they show is what works.
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓, or J / K | Move up or down a column. ⌥↑ / ⌥↓ go to its top or bottom. |
+| ← / → | Move to the next column that has cards, at about the same height. |
+| G then W, N, R or I | Go to Working, Needs you, Review or Idle. |
+| N | The next chat that needs you: questions first, then unread replies. |
+| / or ⌘F | Filter every column as you type. Return keeps the filter; Esc clears it. |
+| X | Select the card in focus, or unselect it. ⇧↑ / ⇧↓ select as you move, ⌘A selects every card, ⌘-click and ⇧-click work too. |
+| Return or O | Open the chat in its app. The board stays open. |
+| E or Delete, L, F, U | Archive, move to Later, favorite, mark read or unread: the selected chats, or the one in focus. Z or ⌘Z undoes. |
+| R | Have Codex brief the chats again now. |
+| ⌘⇧C | Copy the chats' briefs, to paste into a message or a standup. |
+| Space | Show or hide the detail. PgDn / PgUp scroll it. |
+| ⇧1–⇧4 | Hide a column or show it again. |
+| Esc | One step back: the filter, then the selection, then the focus. |
 
 To give a chat Side Eye does not find a row of its own, choose **Add chat link…** from the menu bar icon and paste the chat’s share or deep link.
 
@@ -258,6 +288,7 @@ To check a build, run:
 - `--self-test` runs the logic checks on sample chats and prints what passed.
 - `--cockpit-check` opens the cockpit on sample chats from several repos, with a stand-in for the model that sorts them into projects, checks its grouping and keys, and prints how long it took to open. With `SIDE_EYE_PREVIEW_DIRECTORY` set, it saves pictures of it there.
 - `--ui-check` opens the sidebar with sample chats and checks its layout and keys. Run it with the main app closed so it can register the same shortcuts. Add `--pointer-check` to test the real global shortcut and pointer hover, which briefly moves the pointer. `--settings-check` and `--welcome-check` open those two windows without touching your settings.
+- `--board-check` opens the board on the same sample chats, checks its columns, its keys, palette, filter and selection, and its Dock icon, and with `SIDE_EYE_PREVIEW_DIRECTORY` set saves pictures of it there. It does not take the keyboard, so typing elsewhere while it runs cannot reach it.
 - `SIDE_EYE_COCKPIT_SNAPSHOT=/path/to/file.png` set when starting the app itself (`Side Eye.app/Contents/MacOS/SideEye`), with the installed copy quit, opens the cockpit on your real chats after 12 seconds, draws it into that file and quits. `SIDE_EYE_COCKPIT_SNAPSHOT_WAIT` sets how many seconds it stays open first, 4 by default; with briefs on, give Codex about 60.
 - `--brief-check` has your real Codex CLI brief the newest chat from each app (three, or `SIDE_EYE_BRIEF_COUNT`) and prints the briefs and how long they took. It sends those chats to OpenAI as briefs do, and saves nothing.
 - `--diagnostics` first prints the Usage tab in words as it would open now: percentages, reset times and plans, no chat text. It fetches only for apps whose **Show usage** is on, and never prints a token. Then it scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
