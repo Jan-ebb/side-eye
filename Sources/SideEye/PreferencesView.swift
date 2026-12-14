@@ -115,6 +115,14 @@ struct PreferencesView: View {
             }
             SettingsGroup(title: "Summaries") {
                 SummaryRows(model: model, offersRemoval: true)
+                SettingsDivider()
+                settingToggle("Brief chats with Codex",
+                              detail: model.hasCodexCLI
+                                  ? "The cockpit shows what each chat is about, where it stands and what it means for you. "
+                                      + "Your Codex CLI writes it, so chat text goes to OpenAI with your Codex sign-in."
+                                  : "Install the Codex CLI to have it brief each chat in the cockpit.",
+                              enabled: model.hasCodexCLI || model.codexBriefsEnabled,
+                              value: $model.codexBriefsEnabled)
             }
             if store.hiddenCount > 0 {
                 SettingsGroup(title: "Archive") {

@@ -2255,6 +2255,55 @@ enum SelfChecks {
         model.cycleGrouping(backward: true)
         precondition(model.grouping == .app)
         checkProjects(now: now)
+        checkBriefs(now: now)
+    }
+
+    private static func checkBriefs(now: Date) {
+        func chat(_ status: SessionStatus, activity: String) -> Session {
+            Session(id: "codex:brief", source: .codex, title: "Brief", detail: "side-eye", status: status,
+                    updatedAt: now, route: .url("https://example.com"), activityID: activity)
+        }
+        let finished = chat(.ready, activity: "turn-1")
+        let brief = ChatBrief(headline: "h", story: "s", now: "n", soWhat: "w", basis: CodexBriefs.basis(finished),
+                              updated: now.addingTimeInterval(-30))
+        precondition(!CodexBriefs.isDue(finished, brief: brief, now: now), "The same turn needs no new brief")
+        precondition(!CodexBriefs.isDue(chat(.idle, activity: "turn-1"), brief: brief, now: now),
+                     "A reply that goes quiet says nothing new")
+        precondition(CodexBriefs.isDue(chat(.needsInput, activity: "turn-1"), brief: brief, now: now),
+                     "A question for you is new")
+        precondition(CodexBriefs.isDue(chat(.ready, activity: "turn-2"), brief: brief, now: now), "A new turn is new")
+        precondition(!CodexBriefs.isDue(chat(.working, activity: "turn-2"), brief: brief, now: now),
+                     "A working chat waits a few minutes between briefs")
+        precondition(CodexBriefs.isDue(chat(.working, activity: "turn-2"), brief: brief,
+                                       now: now.addingTimeInterval(CodexBriefs.workingInterval)))
+        precondition(CodexBriefs.isDue(finished, brief: nil, now: now))
+        precondition(CodexBriefs.priority(finished, focus: finished.id) == 0)
+
+        let answer = #"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"{\"headline\":\"Fixed  it\",\"story\":\"Long\\nstory\",\"now\":\"Done\",\"so_what\":\"Ship\"}"}}"#
+        precondition(CodexBriefRunner.parse(Data(answer.utf8))
+                        == .answer(.init(headline: "Fixed it", story: "Long story", now: "Done", so_what: "Ship")),
+                     "\(String(describing: CodexBriefRunner.parse(Data(answer.utf8))))")
+        precondition(CodexBriefRunner.parse(Data(#"{"type":"turn.started"}"#.utf8)) == nil)
+        precondition(CodexBriefRunner.tidy("First part is here. Second part runs on and on.", 30) == "First part is here.")
+        precondition(CodexBriefRunner.tidy("One long sentence with no end in sight", 20) == "One long sentence w…")
+        precondition(CodexBriefRunner.parse(Data(#"{"type":"turn.failed","error":{"message":"Not signed in"}}"#.utf8))
+                        == .failure("Not signed in"))
+        let arguments = CodexBriefRunner.arguments(model: "m", effort: "low", schema: URL(fileURLWithPath: "/s.json"),
+                                                   folder: URL(fileURLWithPath: "/f"), features: true)
+        // None of the person's own Codex settings, MCP servers or sandbox choice, and nothing kept.
+        for flag in ["--ignore-user-config", "--ephemeral", "read-only", "--output-schema"] {
+            precondition(arguments.contains(flag), flag)
+        }
+        precondition(arguments.last == "-" && arguments.contains("browser_use"))
+        precondition(!CodexBriefRunner.arguments(model: "m", effort: "low", schema: URL(fileURLWithPath: "/s.json"),
+                                                 folder: URL(fileURLWithPath: "/f"), features: false).contains("--disable"))
+
+        var evidence = SessionEvidence(latestRequest: "Fix the pill", latestOutcome: "Fixed")
+        evidence.earlierRequests = ["Start the sidebar"]
+        let request = BriefRequest(session: finished, evidence: evidence, previous: brief)
+        for field in ["previous brief", "earlier requests, oldest first", "latest request", "latest reply", "side-eye"] {
+            precondition(request.input.contains(field), field)
+        }
     }
 
     private static func checkProjects(now: Date) {
@@ -2906,6 +2955,33 @@ enum SelfChecks {
         })
     }
 
+    /// Briefs as Codex might write them, for the cockpit check: Codex never runs and nothing is saved.
+    @MainActor static func sampleBriefs() -> CodexBriefs {
+        let defaults = UserDefaults(suiteName: "side-eye.brief-self-test.\(UUID().uuidString)")
+        defaults?.set(true, forKey: CodexBriefs.preferenceKey)
+        return CodexBriefs(file: nil, defaults: defaults, ask: { request in
+            try? await Task.sleep(for: .milliseconds(40))
+            switch request.session.id {
+            case "billing":
+                return .brief(.init(
+                    headline: "Rounding fix ready, migration waits for your OK",
+                    story: "You asked Claude why EUR invoices with a discount came out a cent off. It found the amount was rounded twice, once per line item and again on the total, moved rounding to the total only, and wrote migration 0042 to recompute stored totals.",
+                    now: "Claude is paused before running migration 0042 against the staging database.",
+                    so_what: "Approve the migration so staging totals get corrected; nothing ships to production until you do."))
+            case "onboarding":
+                return .brief(.init(
+                    headline: "Shorter welcome copy in, two strings undecided",
+                    story: "Codex rewrote the onboarding screens with the shorter copy from the doc and kept the layout as it was.",
+                    now: "Finished; it left two strings for you to choose between.",
+                    so_what: "Pick the two open strings, then the copy pass is done."))
+            default:
+                let line = request.session.stateSummary ?? "Nothing new since the last turn."
+                return .brief(.init(headline: String(line.prefix(60)), story: line, now: line,
+                                    so_what: "Nothing for you to do."))
+            }
+        })
+    }
+
     /// `--cockpit-check`: opens the cockpit on sample chats from several repos, drives it with keys, and
     /// draws it into SIDE_EYE_PREVIEW_DIRECTORY when that is set.
     static func checkCockpitWindow(_ cockpit: CockpitController, store: SessionStore) {
@@ -2969,6 +3045,13 @@ enum SelfChecks {
                          "Projects should span folders and apps: \(cockpit.sectionTitles)")
             precondition(repos == ["billing", "onboarding", "auth", "graph", "sync", "limits", "pill", "usage", "digest"],
                          "The Cursor chat should join its project, an unsorted chat follow by app: \(repos)")
+            // Opening asks for a brief of every chat; the selected one comes first.
+            for _ in 0..<40 where cockpit.briefs.brief(for: "billing") == nil || !cockpit.briefs.updating.isEmpty {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            precondition(cockpit.briefs.brief(for: "billing")?.headline.hasPrefix("Rounding fix") == true,
+                         "The selected chat should get a brief")
+            precondition(cockpit.briefs.isCurrent(fixtures[0]), "The brief should be for the chat's latest turn")
             cockpit.model.store(SessionEvidence(
                 latestRequest: "Invoices for EUR accounts are a cent off when a discount applies. Find where the rounding happens and fix it, with a migration for the stored totals.",
                 latestOutcome: nil,
@@ -3253,6 +3336,42 @@ enum SelfChecks {
                     }
                 }
             }
+        }
+    }
+
+    /// `--brief-check`: has the real Codex CLI brief the newest chats from each app on this Mac and prints
+    /// what it wrote and how long it took. Chat text goes to OpenAI, as when briefs are on. Nothing is saved.
+    @MainActor static func checkLiveBriefs() {
+        let defaults = UserDefaults(suiteName: "side-eye.brief-live-check.\(UUID().uuidString)")
+        defaults?.set(true, forKey: CodexBriefs.preferenceKey)
+        let briefs = CodexBriefs(file: nil, defaults: defaults)
+        let count = Int(ProcessInfo.processInfo.environment["SIDE_EYE_BRIEF_COUNT"] ?? "") ?? 3
+        Task {
+            let sessions = await Task.detached {
+                CodexProvider().scan(includeAutomationRuns: false) + ClaudeProvider().scan() + DesktopProvider().scan()
+            }.value
+            // The newest chat of each app first, so each reader is tried.
+            let newest = sessions.filter { $0.status != .unknown && $0.detail != Session.linkDetail }
+                .sorted { $0.updatedAt > $1.updatedAt }
+            var picked: [Session] = []
+            for source in Source.allCases { if let first = newest.first(where: { $0.source == source }) { picked.append(first) } }
+            picked = Array(picked.sorted { $0.updatedAt > $1.updatedAt }.prefix(count))
+            let started = Date()
+            briefs.refresh(picked, all: true)
+            while !briefs.updating.isEmpty || picked.contains(where: { briefs.brief(for: $0.id) == nil && briefs.problem == nil }) {
+                try? await Task.sleep(for: .milliseconds(250))
+                if Date().timeIntervalSince(started) > 400 { break }
+            }
+            for session in picked {
+                print("\n== \(session.source.name) · \(session.title) · \(session.status.rawValue)")
+                if let brief = briefs.brief(for: session.id) {
+                    print("headline: \(brief.headline)\nstory: \(brief.story)\nnow: \(brief.now)\nso what: \(brief.soWhat)")
+                } else {
+                    print("no brief: \(briefs.problem ?? "unknown")")
+                }
+            }
+            print("\nBriefed \(picked.count) chats in \(Int(Date().timeIntervalSince(started))) s.")
+            NSApp.terminate(nil)
         }
     }
 

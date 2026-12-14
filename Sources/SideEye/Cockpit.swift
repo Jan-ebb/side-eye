@@ -227,6 +227,7 @@ final class CockpitController {
     private let store: SessionStore
     let model: CockpitModel
     let projects: ProjectSorter
+    let briefs: CodexBriefs
     private let panel = CockpitPanel()
     private let reader = SessionEvidenceReader()
     private let defaults: UserDefaults?
@@ -234,6 +235,7 @@ final class CockpitController {
     private var worker: Task<Void, Never>?
     private var rowsWatch: AnyCancellable?
     private var sortWatch: AnyCancellable?
+    private var briefWatch: AnyCancellable?
     private var clickMonitor: Any?
     private var resignToken: NSObjectProtocol?
     /// Where the selection was, so archiving a chat selects the one that takes its place.
@@ -257,12 +259,14 @@ final class CockpitController {
     /// turn up, so it opens already grouped.
     static let usedKey = "cockpitOpened"
 
-    init(store: SessionStore, defaults: UserDefaults? = .standard, projects: ProjectSorter? = nil) {
+    init(store: SessionStore, defaults: UserDefaults? = .standard, projects: ProjectSorter? = nil,
+         briefs: CodexBriefs? = nil) {
         self.store = store
         self.defaults = defaults
         model = CockpitModel(defaults: defaults)
         self.projects = projects ?? ProjectSorter.live(defaults: defaults)
-        let view = CockpitView(store: store, model: model, projects: self.projects,
+        self.briefs = briefs ?? CodexBriefs(defaults: defaults)
+        let view = CockpitView(store: store, model: model, projects: self.projects, briefs: self.briefs,
                                select: { [weak self] in self?.select($0) },
                                open: { [weak self] in self?.open($0) },
                                setGrouping: { [weak self] in self?.model.setGrouping($0) })
@@ -279,6 +283,11 @@ final class CockpitController {
                 guard let self, self.isShowing || self.defaults?.bool(forKey: Self.usedKey) == true else { return }
                 self.sortProjects()
             }
+        }
+        // Briefs stay current while the cockpit is closed too: a chat that finishes or asks for you gets a
+        // new one, so it is there the moment you look.
+        briefWatch = store.$rows.debounce(for: .seconds(2), scheduler: RunLoop.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshBriefs() }
         }
         resignToken = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
                                                              object: panel, queue: .main) { [weak self] _ in
@@ -303,6 +312,12 @@ final class CockpitController {
 
     func sortProjects() {
         projects.sort(store.cockpitRows.map(\.session))
+    }
+
+    /// Asks Codex about chats with something new. With the cockpit open, chats with no brief yet too.
+    func refreshBriefs() {
+        briefs.focusID = model.selectedID
+        briefs.refresh(store.cockpitRows.map(\.session), all: isShowing)
     }
 
     private var selectedRow: SessionRow? {
@@ -349,6 +364,7 @@ final class CockpitController {
         requestEvidence(for: rows.map(\.session))
         defaults?.set(true, forKey: Self.usedKey)
         sortProjects()
+        refreshBriefs()
     }
 
     func close() {
@@ -379,6 +395,7 @@ final class CockpitController {
 
     private func select(_ id: String) {
         model.selectedID = id
+        briefs.focusID = id
         rememberIndex()
         if let session = store.session(id: id) { requestEvidence(for: [session], first: true) }
     }
@@ -554,6 +571,7 @@ final class CockpitController {
         case "l": if !event.isARepeat, let row = selectedRow { onLater?(row.session) }
         case "f", "p": if !event.isARepeat, let row = selectedRow { onTogglePin?(row.session) }
         case "z": if !event.isARepeat { onUndo?() }
+        case "r": if !event.isARepeat, let row = selectedRow { briefs.refreshNow(row.session) }
         default:
             if let position = Int(key), (1...9).contains(position) { openRow(position) }
         }
@@ -582,6 +600,7 @@ struct CockpitView: View {
     @ObservedObject var store: SessionStore
     @ObservedObject var model: CockpitModel
     @ObservedObject var projects: ProjectSorter
+    @ObservedObject var briefs: CodexBriefs
     let select: (String) -> Void
     let open: (Session) -> Void
     let setGrouping: (CockpitGrouping) -> Void
@@ -728,6 +747,7 @@ struct CockpitView: View {
                                            showsWorkspace: model.grouping != .project
                                                || ProjectSorter.key(row.session.workspace ?? "") != ProjectSorter.key(section.title),
                                            showsStatus: model.grouping != .status,
+                                           headline: briefs.brief(for: row.id)?.headline,
                                            colors: colors, now: now)
                                     .onTapGesture { select(row.id) }
                             }
@@ -821,6 +841,7 @@ struct CockpitView: View {
             CockpitDetail(row: row, evidence: model.evidence[row.id]?.value,
                           loading: !model.hasEvidence(row.session),
                           transcriptsOn: UserDefaults.standard.bool(forKey: SessionSummaryProvider.preferenceKey),
+                          brief: briefState(row.session),
                           isFavorite: store.isPinned(row.id), page: model.detailPage,
                           colors: colors, now: now, open: { open(row.session) })
                 .id(row.id)
@@ -829,6 +850,16 @@ struct CockpitView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(colors.secondary)
         }
+    }
+
+    private func briefState(_ session: Session) -> BriefState {
+        guard briefs.isEnabled else { return .off }
+        let brief = briefs.brief(for: session.id)
+        let updating = briefs.updating.contains(session.id)
+        if let brief { return .shown(brief, current: briefs.isCurrent(session), updating: updating) }
+        if updating { return .writing }
+        if let problem = briefs.problem { return .problem(problem) }
+        return .waiting
     }
 
     // MARK: Footer
@@ -864,6 +895,7 @@ struct CockpitView: View {
             if full { hint("⌥↑↓", "Group") }
             hint("↵", "Open"); hint("E", "Archive"); hint("L", "Later"); hint("F", "Favorite")
             hint("/", "Search")
+            if full && briefs.isEnabled { hint("R", "Rebrief") }
             if full { hint("Space", "Scroll") }
             Spacer(minLength: 8)
             hint("C", "Sidebar"); hint("esc", "Close")
@@ -885,6 +917,8 @@ private struct CockpitRow: View {
     let selected: Bool
     let showsWorkspace: Bool
     let showsStatus: Bool
+    /// The Codex brief's one line, which says more than the local summary when there is one.
+    var headline: String? = nil
     let colors: OverlayColors
     let now: Date
 
@@ -941,7 +975,9 @@ private struct CockpitRow: View {
 
     private var secondLine: String? {
         let place = showsWorkspace ? row.session.workspace : nil
-        let summary = row.session.stateSummary
+        // A headline that only repeats the title says nothing the row doesn't already.
+        let fresh = headline.flatMap { ProjectSorter.key($0) == ProjectSorter.key(row.session.title) ? nil : $0 }
+        let summary = fresh ?? row.session.stateSummary
         switch (place, summary) {
         case let (place?, summary?): return "\(place) · \(summary)"
         case let (place?, nil): return place
@@ -956,6 +992,7 @@ private struct CockpitDetail: View {
     let evidence: SessionEvidence?
     let loading: Bool
     let transcriptsOn: Bool
+    let brief: BriefState
     let isFavorite: Bool
     let page: Int
     let colors: OverlayColors
@@ -1067,13 +1104,18 @@ private struct CockpitDetail: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let summary = session.stateSummary {
+            if case .shown = brief {
+                BriefCard(state: brief, colors: colors, now: now).padding(.top, 6)
+            } else if let summary = session.stateSummary {
                 Text(summary)
                     .font(.system(size: 14))
                     .foregroundStyle(colors.body)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
+            }
+            if case .shown = brief {} else if brief != .off {
+                BriefCard(state: brief, colors: colors, now: now).padding(.top, 6)
             }
         }
     }
@@ -1093,5 +1135,89 @@ private struct CockpitDetail: View {
                 .padding(12)
                 .background(colors.inset, in: RoundedRectangle(cornerRadius: 8))
         }
+    }
+}
+
+/// Where a chat's Codex brief stands, for the cockpit's detail pane.
+enum BriefState: Equatable {
+    /// Codex briefs are switched off.
+    case off
+    /// On, and the chat is in line for one.
+    case waiting
+    case writing
+    case problem(String)
+    /// `current` is false while the brief speaks of an earlier turn.
+    case shown(ChatBrief, current: Bool, updating: Bool)
+}
+
+/// The brief at the top of the detail pane: what the chat is, what is happening and what it means.
+private struct BriefCard: View {
+    let state: BriefState
+    let colors: OverlayColors
+    let now: Date
+
+    var body: some View {
+        switch state {
+        case .off:
+            EmptyView()
+        case .waiting, .writing:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 14, height: 14)
+                Text(state == .writing ? "Codex is writing a brief of this chat…" : "This chat is in line for a Codex brief.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(colors.secondary)
+            }
+        case .problem(let reason):
+            Text("No Codex brief yet: \(reason)")
+                .font(.system(size: 12))
+                .foregroundStyle(colors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case let .shown(brief, current, updating):
+            VStack(alignment: .leading, spacing: 12) {
+                line("The story", brief.story, emphasis: true)
+                line("Right now", brief.now)
+                line("So what", brief.soWhat, tint: colors.accent)
+                HStack(spacing: 6) {
+                    if updating {
+                        ProgressView().controlSize(.small).scaleEffect(0.55).frame(width: 12, height: 12)
+                        Text("Codex is updating this brief…")
+                    } else {
+                        Text((current ? "Codex brief" : "Codex brief of an earlier turn") + ", "
+                             + Self.age(brief.updated, now: now))
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(colors.tertiary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.inset, in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(colors.divider) }
+            .opacity(current || updating ? 1 : 0.85)
+        }
+    }
+
+    private func line(_ label: String, _ text: String, emphasis: Bool = false, tint: Color? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label.uppercased())
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(tint ?? colors.secondary)
+                .frame(width: 74, alignment: .leading)
+            Text(text)
+                .font(.system(size: emphasis ? 14 : 13, weight: tint == nil ? .regular : .medium))
+                .foregroundStyle(tint == nil ? colors.body : colors.primary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    static func age(_ date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
+        return "\(Int(seconds / 86_400)) d ago"
     }
 }

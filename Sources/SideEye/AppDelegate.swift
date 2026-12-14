@@ -36,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--brief-check") {
+            SelfChecks.checkLiveBriefs()
+            return
+        }
         if CommandLine.arguments.contains("--diagnostics") {
             SelfChecks.diagnoseLiveSources()
             return
@@ -83,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onInstallUpdate = { [weak self] in self?.preferences.installUpdate() }
         overlay.onExpand = { [weak self] in self?.showCockpit(selecting: $0) }
         let cockpit = CockpitController(store: store, defaults: placementDefaults,
-                                        projects: fixtureMode ? SelfChecks.sampleProjects() : nil)
+                                        projects: fixtureMode ? SelfChecks.sampleProjects() : nil,
+                                        briefs: fixtureMode ? SelfChecks.sampleBriefs() : nil)
         self.cockpit = cockpit
         cockpit.onOpen = { [weak self] in self?.open($0) }
         cockpit.onHide = { [weak self] in self?.hide($0) }
@@ -100,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferences.onEdgeVisibility = { [weak overlay] in overlay?.setEdgeVisible($0) }
         preferences.onMuteNudges = { [weak overlay] in overlay?.clearAttentionNudge() }
         preferences.onAction = { [weak self] in self?.performPreferenceAction($0) }
+        preferences.onCodexBriefs = { [weak cockpit] on in if on { cockpit?.refreshBriefs() } }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "rectangle.righthalf.inset.filled", accessibilityDescription: "Side Eye")
@@ -111,6 +117,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys = Hotkeys { [weak self] in self?.useShortcut($0) }
         preferences.unavailableShortcuts = Set(hotkeys?.unavailable ?? [])
         overlay.start(edgeVisible: preferences.edgeVisible)
+        // SIDE_EYE_COCKPIT_SNAPSHOT=<file.png>: opens the cockpit on your real chats once they are read, draws
+        // it into that file and quits. A check of the real thing, for when the screen can't be captured.
+        if let path = ProcessInfo.processInfo.environment["SIDE_EYE_COCKPIT_SNAPSHOT"], !fixtureMode {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+                cockpit.closesWhenLeft = false
+                cockpit.show()
+                let wait = Double(ProcessInfo.processInfo.environment["SIDE_EYE_COCKPIT_SNAPSHOT_WAIT"] ?? "") ?? 4
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                    cockpit.render(to: URL(fileURLWithPath: path))
+                    NSApp.terminate(nil)
+                }
+            }
+        }
         if CommandLine.arguments.contains("--cockpit-check") {
             SelfChecks.checkCockpitWindow(cockpit, store: store)
             return
@@ -296,7 +315,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Session(id: "fixture:codex", source: .codex, title: "Fixture Codex", status: .idle, updatedAt: now,
                     route: .url("https://example.com")),
         ])
-        preferences.selection = .sources
+        // SIDE_EYE_PREVIEW_PANE=general draws General in place of Apps.
+        let general = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_PANE"] == "general"
+        preferences.selection = general ? .general : .sources
         // In memory only: the fixture never reads a token or sends a request.
         for source in UsageFetch.sources { preferences.setUsageFetch(source, enabled: source == .claude) }
         showSettings()
@@ -307,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try? bitmap.representation(using: .png, properties: [:])?
-                .write(to: URL(fileURLWithPath: folder).appendingPathComponent("settings-apps.png"))
+                .write(to: URL(fileURLWithPath: folder).appendingPathComponent(general ? "settings-general.png" : "settings-apps.png"))
         }
     }
 

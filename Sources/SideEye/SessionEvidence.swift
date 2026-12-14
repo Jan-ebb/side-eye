@@ -6,6 +6,9 @@ struct SessionEvidence: Sendable {
     var latestOutcome: String?
     var pendingAction: String?
     var activityContext: String?
+    /// The requests before the latest one, oldest first, where the app keeps them in one place: Codex and
+    /// Claude Code. Only Codex briefs ask for them, to say what a whole chat has been about.
+    var earlierRequests: [String] = []
 }
 
 /// Reads bounded, session-scoped snapshots of local provider data. The caller owns their lifetime.
@@ -25,10 +28,13 @@ struct SessionEvidenceReader: Sendable {
         }
     }
 
-    func read(_ session: Session, includeTranscript: Bool) -> SessionEvidence {
+    func read(_ session: Session, includeTranscript: Bool, includeHistory: Bool = false) -> SessionEvidence {
         switch session.source {
-        case .codex: return codex(session, includeTranscript: includeTranscript)
-        case .claude: return claude(session, includeTranscript: includeTranscript)
+        case .codex:
+            var evidence = codex(session, includeTranscript: includeTranscript)
+            if includeHistory && includeTranscript { evidence.earlierRequests = codexHistory(session) }
+            return evidence
+        case .claude: return claude(session, includeTranscript: includeTranscript, includeHistory: includeHistory)
         case .cursor: return cursor(session, includeTranscript: includeTranscript)
         case .grok: return grok(session, includeTranscript: includeTranscript)
         case .antigravity: return antigravity(session, includeTranscript: includeTranscript)
@@ -111,6 +117,28 @@ struct SessionEvidenceReader: Sendable {
         return evidence
     }
 
+    /// Earlier requests in a Codex chat, oldest first: up to ten before the latest turn.
+    private func codexHistory(_ session: Session) -> [String] {
+        guard let thread = Self.id(session, prefix: "codex:"), UUID(uuidString: thread) != nil,
+              let database = CodexProvider.database("thread_history", current: 1, in: codexHome) else { return [] }
+        let joined = Self.query(database, """
+            SELECT group_concat(request, char(30)) FROM (
+                SELECT (
+                    SELECT substr(group_concat(substr(json_extract(part.value, '$.text'), 1, 400), ' '), 1, 400)
+                    FROM thread_items AS input, json_each(input.item_json, '$.content') AS part
+                    WHERE input.thread_id = turns.thread_id AND input.turn_id = turns.turn_id
+                      AND input.item_id = turns.first_user_item_id AND input.item_type = 'userMessage'
+                      AND length(input.item_json) < 200000 AND json_valid(input.item_json)
+                      AND part.type = 'object' AND json_extract(part.value, '$.type') = 'text'
+                ) AS request
+                FROM thread_turns AS turns WHERE turns.thread_id = ?1
+                ORDER BY turns.rollout_ordinal DESC LIMIT 11
+            ) WHERE request IS NOT NULL
+            """, [thread], columns: 1)[0]
+        let newestFirst = (joined ?? "").split(separator: "\u{1E}").compactMap { Self.clean(String($0), limit: 400) }
+        return Array(newestFirst.dropFirst().reversed())
+    }
+
     private struct ClaudeDesktop: Decodable {
         struct Summary: Decodable {
             let needs_action: String?
@@ -134,7 +162,7 @@ struct SessionEvidenceReader: Sendable {
         }
     }
 
-    private func claude(_ session: Session, includeTranscript: Bool) -> SessionEvidence {
+    private func claude(_ session: Session, includeTranscript: Bool, includeHistory: Bool = false) -> SessionEvidence {
         guard let id = Self.id(session, prefix: "claude:") else { return SessionEvidence() }
         let desktop: ClaudeDesktop?
         if id.hasPrefix("local_"), case .url = session.route {
@@ -181,8 +209,9 @@ struct SessionEvidenceReader: Sendable {
                 let path = root.appendingPathComponent(folder).appendingPathComponent(sessionID)
                     .appendingPathExtension("jsonl")
                 let pair = Self.claudeMessages(at: path, assistantID: desktop?.lastAssistantUuid,
-                                               working: session.status == .working)
+                                               working: session.status == .working, history: includeHistory)
                 if evidence.latestRequest == nil { evidence.latestRequest = pair.request }
+                if evidence.earlierRequests.isEmpty { evidence.earlierRequests = pair.earlier }
                 if let response = pair.response {
                     if session.status == .working {
                         evidence.activityContext = "Claude’s latest in-progress message: " + response
@@ -196,17 +225,20 @@ struct SessionEvidenceReader: Sendable {
         return evidence
     }
 
-    private static func claudeMessages(at url: URL, assistantID: String?, working: Bool)
-        -> (request: String?, response: String?) {
+    /// The latest request and reply, and with `history` up to ten requests before it, oldest first.
+    private static func claudeMessages(at url: URL, assistantID: String?, working: Bool, history: Bool = false)
+        -> (request: String?, response: String?, earlier: [String]) {
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              let file = try? FileHandle(forReadingFrom: url) else { return (nil, nil) }
+              let file = try? FileHandle(forReadingFrom: url) else { return (nil, nil, []) }
         defer { try? file.close() }
-        let cap = 512_000
+        let cap = history ? 1_500_000 : 512_000
         guard let size = try? file.seekToEnd(),
               (try? file.seek(toOffset: size > UInt64(cap) ? size - UInt64(cap) : 0)) != nil,
-              let bytes = try? file.read(upToCount: cap) else { return (nil, nil) }
+              let bytes = try? file.read(upToCount: cap) else { return (nil, nil, []) }
         var response: String?
         var exactResponse: String?
+        var request: String?
+        var earlier: [String] = []
         for line in bytes.split(separator: 0x0A).reversed() {
             guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   let type = entry["type"] as? String, type == "user" || type == "assistant",
@@ -219,11 +251,18 @@ struct SessionEvidenceReader: Sendable {
             guard let text = clean(text, limit: type == "user" ? 1250 : (working ? 500 : 2500)),
                   !text.hasPrefix("<local-command"), !text.hasPrefix("<system-reminder"),
                   !text.hasPrefix("<command-name>"), !text.hasPrefix("[Request interrupted") else { continue }
-            if type == "user" { return (text, exactResponse ?? response) }
+            if type == "user" {
+                guard history else { return (text, exactResponse ?? response, []) }
+                if request == nil { request = text; continue }
+                earlier.append(String(text.prefix(400)))
+                if earlier.count == 10 { break }
+                continue
+            }
+            guard request == nil else { continue }
             if response == nil { response = text }
             if !working && exactResponse == nil && entry["uuid"] as? String == assistantID { exactResponse = text }
         }
-        return (nil, exactResponse ?? response)
+        return (request, exactResponse ?? response, earlier.reversed())
     }
 
     private var cursorDatabase: URL {

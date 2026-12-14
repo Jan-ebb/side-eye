@@ -40,6 +40,17 @@ final class PreferencesModel: ObservableObject {
             refreshSources()
         }
     }
+    /// Whether the Codex CLI writes a brief of each chat for the cockpit. Chat text goes to OpenAI
+    /// through the person's own Codex sign-in, so it is off until they switch it on.
+    @Published var codexBriefsEnabled: Bool {
+        didSet {
+            guard codexBriefsEnabled != oldValue else { return }
+            defaults?.set(codexBriefsEnabled, forKey: CodexBriefs.preferenceKey)
+            onCodexBriefs?(codexBriefsEnabled)
+        }
+    }
+    var onCodexBriefs: ((Bool) -> Void)?
+    let hasCodexCLI = CodexBriefRunner.isInstalled
     /// Whether Side Eye asks GitHub, once a day, for the newest version number.
     @Published var updateChecksEnabled: Bool {
         didSet {
@@ -104,6 +115,7 @@ final class PreferencesModel: ObservableObject {
         edgeVisible = defaults?.object(forKey: "edgeVisible") as? Bool ?? true
         nudgesEnabled = !(defaults?.bool(forKey: "muteNudges") ?? false)
         localPreviewsEnabled = defaults?.bool(forKey: SessionSummaryProvider.preferenceKey) ?? false
+        codexBriefsEnabled = defaults?.bool(forKey: CodexBriefs.preferenceKey) ?? false
         updateChecksEnabled = defaults?.object(forKey: Self.updateChecksKey) as? Bool ?? true
         sourceEnabled = Dictionary(uniqueKeysWithValues: Source.allCases.map { ($0, $0.isEnabled(in: defaults)) })
         usageFetch = Dictionary(uniqueKeysWithValues: UsageFetch.sources.map { ($0, UsageFetch.isOn($0, in: defaults)) })
