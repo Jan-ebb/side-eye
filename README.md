@@ -110,6 +110,14 @@ Press E to archive the selected chat, and Z to undo. To browse archived chats, c
 
 An archived chat comes back by itself, unread, when its agent finishes a new turn, starts one or asks for input, so long-lived chats such as Cursor projects never hide new work. A chat you archive while its agent is still working comes back when that run ends.
 
+### Search all chats
+
+Press **/** in the Inbox or cockpit, or **⌘K** in the sidebar or board. Type part of a title, app name, folder or repository. You can combine words, such as `codex harbor`. Press **Return** to open a **History** result in its app. The board still takes you to the card for a current chat.
+
+- **What you can find.** Side Eye looks through the chat lists that enabled apps keep on this Mac, including locally available archives. There’s no age or chat-count limit on this lookup. Current and saved matches appear first. Additional matches appear under **History** or carry that label, with closer title matches first and newer chats breaking ties. Favorites, Later and Archive still search just their own lists. The board’s **/** still filters its cards.
+- **What stays local.** The first words you type start a background lookup. Side Eye reuses the list in memory for a minute between searches. It matches chat details, without indexing entire conversations. Where Claude Code has no current index, Side Eye reads up to the first 32 KiB and last 8 KiB of a project transcript for its folder, title or first request. Searching creates no briefs, summaries, Inbox items or nudges.
+- **What can open.** Codex includes interactive CLI threads. For a closed Claude Code terminal chat, Return runs `claude --resume` in Terminal. This needs the CLI, the original folder and macOS Automation access. Antigravity can jump directly only when the chat is still in its sidebar and Accessibility is allowed. Chats an app has removed from its local files may be unavailable.
+
 ### Nudges and the pill
 
 A newly completed turn or input request produces a quiet nudge at the screen edge, and the pill shows the number of chats that still need attention. Pending input requests count until they’re resolved or archived, even after you read them.
@@ -127,8 +135,8 @@ Single keys act on the list while the sidebar is open. Letters are commands, so 
 | 0 | Jump to any numbered row. Type the number, then press Return. |
 | ⌥↑ / ⌥↓ | Jump to the previous or next group. |
 | Tab / ⇧Tab | Switch between Inbox, Favorites and Later. |
-| / | Search the current list. Results are one flat list, best match first, and Return opens the top one. From the Inbox, a search also finds archived chats, listed after the active ones. |
-| ⌘K | Open the command palette. Type a chat’s name to switch to it, or a command to run it. Each command shows its key. |
+| / | From the Inbox, [search all chats](#search-all-chats), including Later, Archive and older chats. In Favorites, Later and Archive, search that list. Return opens the selected match. |
+| ⌘K | Open the command palette. Type a chat’s name to find it across all local history, or a command to run it. Each command shows its key. |
 | D | Show or hide previews. |
 | C | Grow the sidebar into the [cockpit](#cockpit), keeping the selected chat. |
 | E, or Delete | Archive the selected chat. Favorites keeps its chats, so archive from the Inbox or Later. |
@@ -171,7 +179,7 @@ The cockpit is the sidebar grown to half the screen: every current chat, grouped
 | Return, or O | Open the selected chat. |
 | 1–9 | Open rows 1–9. ⌃⌥1–9 do the same from any app while the cockpit is open. |
 | G, or Tab | Group by project, status or app. ⇧G and ⇧Tab go back. |
-| / | Search. Typing filters the groups; Return opens the selected match; Esc leaves the search. |
+| / | Search the groups and [local history](#search-all-chats). Return opens the selected match. Esc leaves search. |
 | Space / ⇧Space | Scroll the detail down or up, one part at a time. |
 | E, or Delete | Archive the selected chat. L moves it to Later, F favorites it, ⌘U marks it read or unread, Z undoes. |
 | R | Have Codex brief the selected chat again now. |
@@ -199,7 +207,7 @@ The board is a window to keep open, full screen on its own Space if you like, th
 
 #### Board keys
 
-The board is built to be driven from the keyboard, the way Linear is. **⌘K** opens a command palette that finds any command by name, and any chat by its title or project; it says what a command will act on, such as **Archive 3 chats**, and Return on a chat goes to it (⌘Return opens it in its app). **?** shows every shortcut. The palette, the sheet and the keys all come from one list, so what they show is what works.
+The board is built to be driven from the keyboard, the way Linear is. **⌘K** opens a command palette that finds any command by name, and any chat by its title or project; it says what a command will act on, such as **Archive 3 chats**, and Return on a current chat goes to its card (⌘Return opens it in its app). Return on a [History](#search-all-chats) result opens it directly in its app. **?** shows every shortcut. The palette, the sheet and the keys all come from one list, so what they show is what works.
 
 | Key | Action |
 | --- | --- |
@@ -251,6 +259,8 @@ A nudge shows the same sentence. If the sentence is ready only after the nudge a
 The exact model and its license are in [the model notes](ModelLicenses/SideEyeSummary.md).
 
 ## Apps
+
+These limits apply to the regular scan. [Search](#search-all-chats) can also find older chats.
 
 | App | Discovery and signals | Switching |
 | --- | --- | --- |
