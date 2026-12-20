@@ -123,12 +123,15 @@ struct SessionRow: Identifiable, Equatable {
     let needsReview: Bool
     var isManuallyUnread = false
     var isStale = false
+    /// A search result from a local chat list, with no live status or Inbox actions.
+    var isHistorical = false
     var id: String { session.id }
 
     /// The status in a word or two, for rows that sit outside the Inbox's groups. Nil when the app
     /// reports no status, so the row does not carry a label that says nothing.
     var shortState: String? {
-        switch session.status {
+        if isHistorical { return "History" }
+        return switch session.status {
         case .needsInput: "Needs you"
         case .ready: needsReview ? "Review" : "Read"
         case .working: "Working"
@@ -138,7 +141,8 @@ struct SessionRow: Identifiable, Equatable {
     }
 
     var statusLabel: String {
-        switch session.status {
+        if isHistorical { return "History" }
+        return switch session.status {
         case .ready: needsReview ? "Review" : "Read"
         case .idle: isStale ? "Inactive" : "Idle"
         default: session.status.name

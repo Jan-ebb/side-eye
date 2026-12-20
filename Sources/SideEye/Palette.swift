@@ -133,7 +133,7 @@ extension SessionStore {
             sectionScore[item.entry.section] = min(sectionScore[item.entry.section] ?? .max, item.score)
             sectionFirst[item.entry.section] = min(sectionFirst[item.entry.section] ?? .max, item.offset)
         }
-        return scored.sorted { a, b in
+        let ranked = scored.sorted { a, b in
             let sectionA = a.entry.section, sectionB = b.entry.section
             if sectionA != sectionB {
                 let scoreA = sectionScore[sectionA] ?? 0, scoreB = sectionScore[sectionB] ?? 0
@@ -142,9 +142,17 @@ extension SessionStore {
             if a.entry.rank != b.entry.rank { return a.entry.rank < b.entry.rank }
             return a.score != b.score ? a.score < b.score : a.offset < b.offset
         }.map(\.entry)
+        guard !palette.choosingLater else { return ranked }
+        // History is already matched and ranked off the main thread. Appending it keeps the
+        // highlighted command or recent chat stable when the search finishes.
+        return ranked + historyMatches(in: .sidebar).map { row in
+            PaletteEntry(id: "chat-" + row.id, section: "History", title: row.session.title,
+                         detail: row.session.source.name, icon: .source(row.session.source),
+                         action: .chat(row.id))
+        }
     }
 
-    static func matchScore(_ title: String, terms: [String]) -> Int {
+    nonisolated static func matchScore(_ title: String, terms: [String]) -> Int {
         let title = title.lowercased()
         if title.hasPrefix(terms.joined(separator: " ")) { return 0 }
         let words = title.split { !$0.isLetter && !$0.isNumber }
@@ -226,26 +234,22 @@ extension SessionStore {
     private func chatEntries(listingAll: Bool) -> [PaletteEntry] {
         guard listingAll else { return [] }
         // No row numbers here: digits type into the palette, so a number would be a key that does nothing.
-        var known = Set(rows.map(\.id))
-        let favorites = favoriteRows.filter { known.insert($0.id).inserted }
-        // The Archive is searched too, as in the sidebar's own search, and comes last.
-        let archived = archivedRows.filter { known.insert($0.id).inserted }
-        return (rows + favorites).map { row in
+        return searchableRows.map { row in
             // Read and idle chats keep a plain label; only a state that is live or waiting takes its colour.
             let live = row.session.status == .working || row.session.status == .needsInput || row.needsReview
             return PaletteEntry(id: "chat-" + row.id, section: "Chats", title: row.session.title,
                                 detail: row.session.source.name,
-                                icon: .source(row.session.source), state: isArchived(row.id) ? "Archived" : row.shortState,
-                                group: live && !isArchived(row.id) ? SessionGroup(row) : nil,
+                                icon: .source(row.session.source), state: isDeferred(row.id) ? "Later" : row.shortState,
+                                group: live && !isDeferred(row.id) ? SessionGroup(row) : nil,
                                 action: .chat(row.id),
-                                keywords: [row.session.source.name, row.session.detail, row.statusLabel]
-                                    .joined(separator: " "),
-                                rank: isArchived(row.id) ? 1 : 0)
-        } + archived.map { row in
+                                keywords: [row.session.source.name, row.session.detail, row.statusLabel,
+                                           row.session.repository ?? "", isDeferred(row.id) ? "Later" : ""].joined(separator: " "))
+        } + searchableArchive.map { row in
             PaletteEntry(id: "chat-" + row.id, section: "Chats", title: row.session.title,
                          detail: row.session.source.name, icon: .source(row.session.source), state: "Archived",
                          action: .chat(row.id),
-                         keywords: [row.session.source.name, row.session.detail, "archived archive"].joined(separator: " "),
+                         keywords: [row.session.source.name, row.session.detail, row.session.repository ?? "",
+                                    "archived archive"].joined(separator: " "),
                          rank: 1)
         }
     }

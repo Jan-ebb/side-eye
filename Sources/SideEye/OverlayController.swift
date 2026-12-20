@@ -1292,6 +1292,31 @@ final class OverlayController {
         store.notice = nil
     }
 
+    func checkHistoryKeys(previewDirectory: URL?) async {
+        let original = onOpen
+        defer { onOpen = original }
+        var opened: [String] = []
+        onOpen = { [weak self] session in
+            precondition(self?.store.session(id: session.id)?.route == session.route)
+            opened.append(session.id)
+        }
+        for palette in [false, true] {
+            if palette { sendTestKey("k", code: 40, flags: .command) }
+            else { sendTestKey("/", code: 44) }
+            sendTestKey("harbor", code: 4)
+            await SelfChecks.waitForHistory(store, in: .sidebar)
+            if let previewDirectory {
+                let file = palette ? "palette-history.png" : "search-history.png"
+                renderLiveSidebar(to: previewDirectory.appendingPathComponent(file))
+            }
+            if palette { sendTestKey("\u{f701}", code: 125) }
+            sendTestKey("\r", code: 36)
+            if !palette { sendTestKey("\u{1b}", code: 53) }
+        }
+        precondition(opened == ["harbor", "tide"] && store.session(id: "harbor") == nil,
+                     "Return must resolve the history route before closing the search")
+    }
+
     private func previewView(for panel: OverlayPanel) -> NSView? {
         if let host = panel.contentView as? NSHostingView<SidebarView> {
             var root = host.rootView
@@ -1503,7 +1528,7 @@ final class OverlayController {
                 onUndo?()
                 return true
             case "u":
-                if let row = store.shownRows.first(where: { $0.id == store.selectedID }) {
+                if let row = store.shownRows.first(where: { $0.id == store.selectedID }), !row.isHistorical {
                     if row.needsReview { store.markRead(row.session) }
                     else { store.markUnread(row.session) }
                 }
@@ -1704,8 +1729,9 @@ final class OverlayController {
         let target = store.paletteTarget?.session
         switch entry.action {
         case .chat(let id):
-            closePalette()
+            // Closing clears the search-only routes. Resolve and open while they are available.
             if let session = store.session(id: id) { onOpen?(session) }
+            closePalette()
         case .later(let date):
             closePalette()
             guard let target, store.deferSession(target, until: date) else { return }

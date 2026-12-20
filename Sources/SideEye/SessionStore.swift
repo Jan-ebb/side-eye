@@ -129,7 +129,13 @@ final class SessionStore: ObservableObject {
         didSet { if numberEntry != nil { clearMarks() } }
     }
     /// The ⌘K palette while it is open.
-    @Published var palette: PaletteState?
+    @Published var palette: PaletteState? {
+        didSet {
+            if palette?.query != oldValue?.query || palette?.choosingLater != oldValue?.choosingLater {
+                searchSidebarHistory()
+            }
+        }
+    }
     @Published private(set) var grokMainOnly = false
     @Published private(set) var mainGrokIDs: Set<String> = []
     /// While only main agents are shown, an agent created later is shown too until you uncheck it.
@@ -181,8 +187,8 @@ final class SessionStore: ObservableObject {
                     if first != second { return first.rawValue < second.rawValue }
                     return order(within: first)(a.row, b.row)
                 }.map(\.row)
-                // Archived chats come after every chat that is still active.
                 visible += archivedMatches(terms: terms)
+                if inbox, !terms.isEmpty { visible += historyMatches(in: .sidebar) }
             } else if filter == .later {
                 // Soonest back first; chats with no time come last, most recently saved first.
                 let dated: [(SessionRow, Date)] = visible.compactMap { row in returnDate(for: row.id).map { (row, $0) } }
@@ -288,7 +294,7 @@ final class SessionStore: ObservableObject {
     private var matchingRows: [SessionRow] {
         let scoped: [SessionRow]
         switch filter {
-        case .all: scoped = activeRows
+        case .all: scoped = query.allSatisfy(\.isWhitespace) ? activeRows : searchableRows
         case .favorites: scoped = favoriteRows
         case .needsInput, .toReview: scoped = activeRows.filter(filter.includes)
         case .later: scoped = laterRows
@@ -300,13 +306,13 @@ final class SessionStore: ObservableObject {
 
     /// The rows the search finds among the given ones: every word typed has to be in a row's title,
     /// app, place, status or summary.
-    private func matching(_ scoped: [SessionRow], archived: Bool = false) -> [SessionRow] {
-        let terms = query.split(whereSeparator: \.isWhitespace)
+    private func matching(_ scoped: [SessionRow], query: String? = nil) -> [SessionRow] {
+        let terms = (query ?? self.query).split(whereSeparator: \.isWhitespace)
         if terms.isEmpty { return scoped }
         return scoped.filter { row in
             let text = [row.session.title, row.session.source.name, row.session.detail, row.statusLabel,
                         row.needsReview ? "Unread" : "", row.isStale ? "Stale" : "", row.session.stateSummary ?? "",
-                        archived ? "Archived" : ""]
+                        isArchived(row.id) ? "Archived" : "", isDeferred(row.id) ? "Later" : "", row.session.repository ?? ""]
                 .joined(separator: " ")
             return terms.allSatisfy { text.localizedStandardContains(String($0)) }
         }
@@ -315,15 +321,12 @@ final class SessionStore: ObservableObject {
     /// Whether a chat is in the Archive.
     func isArchived(_ id: String) -> Bool { history.dismissed[id] != nil }
 
-    /// Every archived chat, the one archived last first.
-    var archivedRows: [SessionRow] { archiveRows }
-
     /// A search from the Inbox looks through the Archive too, so that "search" means every chat Side
     /// Eye knows. Only once something is typed: an empty search still lists the Inbox alone. Other
     /// tabs search their own list.
     private var archivedMatches: [SessionRow] {
         guard isSearching, filter == .all, !query.allSatisfy(\.isWhitespace) else { return [] }
-        return matching(archiveRows, archived: true)
+        return matching(searchableArchive)
     }
 
     /// Those chats in the order a search lists them: best match first, then the one archived last.
@@ -334,11 +337,115 @@ final class SessionStore: ObservableObject {
         return scored.sorted { a, b in a.score != b.score ? a.score < b.score : a.offset < b.offset }.map(\.row)
     }
 
+    // MARK: Searching local chat history
+
+    /// The board can have a palette open at the same time as the sidebar or cockpit. Share the
+    /// catalog, but never let one window's typing replace the matches in another.
+    struct HistoryResults {
+        let query: String
+        let rows: [SessionRow]?
+    }
+
+    var chatHistory: ChatHistory?
+    @Published private(set) var historyResults: [ChatHistory.Place: HistoryResults] = [:] {
+        didSet { mergedHistory.removeAll() }
+    }
+    // Layout, keyboard navigation and drawing all request the same list. Merge a broad query once
+    // until either the provider matches or the live and saved rows change.
+    private var mergedHistory: [ChatHistory.Place: [SessionRow]] = [:]
+    private var historyTasks: [ChatHistory.Place: Task<Void, Never>] = [:]
+
+    func searchingHistory(in place: ChatHistory.Place) -> Bool {
+        historyTasks[place] != nil
+    }
+
+    private func searchSidebarHistory() {
+        if let palette {
+            searchHistory(palette.choosingLater ? nil : palette.query, in: .sidebar)
+        } else {
+            searchHistory(filter == .all ? searchQuery : nil, in: .sidebar)
+        }
+    }
+
+    func searchHistory(_ query: String?, in place: ChatHistory.Place, refresh: Bool = false) {
+        let text = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let chatHistory, !text.isEmpty else {
+            historyTasks.removeValue(forKey: place)?.cancel()
+            if historyResults[place] != nil { historyResults[place] = nil }
+            return
+        }
+        guard refresh || historyResults[place]?.query != text else { return }
+        historyTasks[place]?.cancel()
+        let scope = ChatHistory.Scope(sources: Set(Source.allCases.filter { $0.isEnabled(in: defaults) }),
+                                      automationRuns: showsAutomationRuns)
+        historyResults[place] = HistoryResults(query: text, rows: nil)
+        historyTasks[place] = Task { [weak self] in
+            let matches = await chatHistory.matches(text, in: scope)
+            guard let self, !Task.isCancelled else { return }
+            self.historyTasks[place] = nil
+            self.historyResults[place] = HistoryResults(query: text, rows: matches)
+            if place == .sidebar {
+                // Existing matches stay first, including a selection made while the files were read.
+                if self.isSearching { self.syncSelection() }
+                self.onRowsChanged?()
+            }
+        }
+    }
+
+    private func refreshSearches() {
+        for (place, result) in historyResults {
+            searchHistory(result.query, in: place, refresh: true)
+        }
+        if isSearching { syncSelection() }
+        if historyResults[.sidebar] != nil { onRowsChanged?() }
+    }
+
+    /// Live and saved rows win over provider history, even if a chat changed title since the read.
+    /// Reconcile at display time so a new scan can replace a result without another disk read.
+    func historyMatches(in place: ChatHistory.Place) -> [SessionRow] {
+        guard let result = historyResults[place] else { return [] }
+        if let cached = mergedHistory[place] { return cached }
+        let known = searchableRows + searchableArchive
+        let seen = Set(known.map(\.id))
+        var matches: [SessionRow] = []
+        if place != .sidebar {
+            // The board and cockpit only list current work. Fill the gap up to the sidebar's scope.
+            let current = Set(cockpitRows.map(\.id))
+            matches = matching(known.filter { !current.contains($0.id) }, query: result.query).map { row in
+                var row = row
+                row.isHistorical = true
+                return row
+            }
+        }
+        for row in result.rows ?? [] {
+            if row.session.source == .grok && grokMainOnly && !mainGrokIDs.contains(row.id) { continue }
+            if !seen.contains(row.id) { matches.append(row) }
+        }
+        mergedHistory[place] = matches
+        return matches
+    }
+
+    /// A favorite may have outlived both the recent scan and its provider's local history.
+    var searchableRows: [SessionRow] {
+        guard !favoriteRows.isEmpty else { return rows }
+        let known = Set(rows.map(\.id))
+        return rows + favoriteRows.compactMap { row in
+            guard !known.contains(row.id), isVisible(row.session) else { return nil }
+            var saved = row
+            saved.isHistorical = true
+            return saved
+        }
+    }
+
+    var searchableArchive: [SessionRow] { archiveRows.filter { isIncluded($0.session) } }
+
     /// The chat to act on next: a new input request, then an unread reply, then a pending request.
     /// It is selected when the sidebar opens, wherever it sits in the list.
     var nextActionID: String? {
         guard filter != .later, filter != .archive else { return nil }
-        return shownRows.enumerated().filter { Self.needsAction($0.element) && !isArchived($0.element.id) }.min { lhs, rhs in
+        return shownRows.enumerated().filter { _, row in
+            !row.isHistorical && Self.needsAction(row) && !isArchived(row.id) && !isDeferred(row.id)
+        }.min { lhs, rhs in
             let first = Self.actionPriority(lhs.element)
             let second = Self.actionPriority(rhs.element)
             return first != second ? first < second : lhs.offset < rhs.offset
@@ -418,6 +525,7 @@ final class SessionStore: ObservableObject {
     func setFilter(_ value: SessionFilter) {
         guard value != filter else { return }
         filter = value
+        searchSidebarHistory()
         clearMarks()
         syncSelection(resetNumber: true)
         onRowsChanged?()
@@ -472,13 +580,17 @@ final class SessionStore: ObservableObject {
         guard value != showsAutomationRuns else { return }
         showsAutomationRuns = value
         defaults?.set(value, forKey: Self.automationRunsPreferenceKey)
+        refreshSearches()
         rebuild()
     }
 
     func setQuery(_ value: String?) {
         let nextQuery = value.map { String($0.prefix(80)) }
         let changed = nextQuery != searchQuery
-        if changed { searchQuery = nextQuery }
+        if changed {
+            searchQuery = nextQuery
+            searchSidebarHistory()
+        }
         if nextQuery != nil { clearMarks() }
         syncSelection(resetNumber: changed)
         // Results are ordered best match first, so ↵ should open the top one as you type.
@@ -719,9 +831,17 @@ final class SessionStore: ObservableObject {
     }
 
     func session(id: String) -> Session? {
-        rows.first { $0.id == id }?.session
+        let saved = rows.first { $0.id == id }?.session
             ?? archiveRows.first { $0.id == id }?.session
             ?? favoriteRows.first { $0.id == id }?.session
+        if latest[id] != nil { return saved }
+        // A saved Claude terminal may be closed. Its history route can resume it in a new tab.
+        for result in historyResults.values {
+            if let match = result.rows?.first(where: { $0.id == id }), isIncluded(match.session) {
+                return match.session
+            }
+        }
+        return saved
     }
 
     private func session(in position: Int, among visible: [SessionRow]) -> Session? {
@@ -749,6 +869,7 @@ final class SessionStore: ObservableObject {
         guard enabled != grokMainOnly else { return }
         grokMainOnly = enabled
         defaults?.set(enabled, forKey: "grokMainAgentsOnly")
+        refreshSearches()
         rebuild()
     }
 
@@ -814,6 +935,7 @@ final class SessionStore: ObservableObject {
         }
         mainGrokIDs = selection
         defaults?.set(mainGrokIDs.sorted(), forKey: "grokMainAgentIDs")
+        if grokMainOnly { refreshSearches() }
         rebuild()
     }
 
@@ -821,6 +943,7 @@ final class SessionStore: ObservableObject {
         if allowSelection {
             // Archiving, Later and the star are for chats that are not archived, wherever they are listed.
             guard filter != .archive, let selectedID, !isArchived(selectedID) else { return nil }
+            guard rows.contains(where: { $0.id == selectedID }) else { return nil }
             return shownRows.first { $0.id == selectedID }?.session
         }
         return rows.first { $0.id == history.lastOpened }?.session
@@ -1027,7 +1150,7 @@ final class SessionStore: ObservableObject {
         history.savedSessions = remaining.isEmpty ? nil : remaining
     }
 
-    private func isDeferred(_ id: String) -> Bool {
+    func isDeferred(_ id: String) -> Bool {
         history.savedSessions?[id]?.deferredAt != nil
     }
 
@@ -1086,7 +1209,10 @@ final class SessionStore: ObservableObject {
         persist()
     }
 
-    func refreshPreferences() { rebuild() }
+    func refreshPreferences() {
+        refreshSearches()
+        rebuild()
+    }
 
     private func rebuild(now: Date = Date()) {
         // Settings offers every agent in Grok Bot's roster plus any Grok chat Side Eye has seen, archived
@@ -1134,6 +1260,7 @@ final class SessionStore: ObservableObject {
         workingSince = Dictionary(uniqueKeysWithValues: working.map { row in
             (row.id, workingSince[row.id] ?? row.session.updatedAt)
         })
+        mergedHistory.removeAll()
         if rows != result || laterRows != deferred || archiveRows != archived || favoriteRows != favorites {
             if rows != result { rows = result }
             if laterRows != deferred { laterRows = deferred }
@@ -1167,7 +1294,7 @@ final class SessionStore: ObservableObject {
             if let entry = numberEntry, !entry.isEmpty {
                 nextSelection = Int(entry).flatMap { session(in: $0, among: visible)?.id }
             } else {
-                nextSelection = navigableIDs.contains { $0 == selectedID } ? selectedID : visible.first?.id
+                nextSelection = visible.contains { $0.id == selectedID } ? selectedID : visible.first?.id
             }
         }
         if selectedID != nextSelection { selectedID = nextSelection }
@@ -1203,7 +1330,11 @@ final class SessionStore: ObservableObject {
     }
 
     private func isVisible(_ session: Session) -> Bool {
-        guard history.dismissed[session.id] == nil, session.source.isEnabled(in: defaults),
+        history.dismissed[session.id] == nil && isIncluded(session)
+    }
+
+    private func isIncluded(_ session: Session) -> Bool {
+        guard session.source.isEnabled(in: defaults),
               showsAutomationRuns || session.isAutomationRun != true else { return false }
         return session.source != .grok || !grokMainOnly || mainGrokIDs.contains(session.id)
     }

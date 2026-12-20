@@ -165,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SelfChecks.checkOverlay(overlay, store: store, missing: hotkeys?.unavailable ?? [])
             return
         }
+        store.chatHistory = ChatHistory()
         let scanner = SessionScanner(receive: { [weak self] sessions in
             self?.store.ingest(sessions)
         }, receiveSummaries: { [weak self] sessions in

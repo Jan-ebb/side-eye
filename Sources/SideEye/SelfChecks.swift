@@ -112,6 +112,7 @@ enum SelfChecks {
         checkCodexHistory()
         checkClaudeHistory()
         checkDesktopHistory()
+        checkHistorySearch(now: now)
         checkArchiveReturns(now: now)
         checkGrouping(now: now)
         checkPalette(now: now)
@@ -2911,6 +2912,125 @@ enum SelfChecks {
         store.closePalette()
     }
 
+    private static func sampleHistory() -> ChatHistory {
+        let old = Date().addingTimeInterval(-400 * 86_400)
+        let chats = [sample("harbor", .codex, "Harbor map", .idle, old),
+                     sample("tide", .cursor, "Harbor tide tables", .idle, old.addingTimeInterval(-86_400))]
+        return ChatHistory { _ in chats }
+    }
+
+    static func waitForHistory(_ store: SessionStore, in place: ChatHistory.Place) async {
+        for _ in 0..<100 where store.searchingHistory(in: place) {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        precondition(!store.searchingHistory(in: place))
+        await Task.yield()
+    }
+
+    private static func checkHistorySearch(now: Date) {
+        let suite = "side-eye.history-search.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { discard(defaults, suite: suite) }
+        let store = SessionStore(defaults: defaults)
+        let live = sample("live", .codex, "Harbor plan", .working, now)
+        let later = sample("later", .cursor, "Harbor pilot", .ready, now)
+        let archived = sample("archive", .claude, "Harbor update", .ready, now)
+        let past = now.addingTimeInterval(-400 * 86_400)
+        let old = Session(id: "old", source: .codex, title: "Harbor charts", detail: "Tides",
+                          status: .idle, updatedAt: past, route: .url("codex://threads/old"))
+        let other = sample("other", .cursor, "Study harbor maps", .idle, past.addingTimeInterval(60))
+        let grok = sample("grok", .grok, "Harbor winds", .idle, past)
+        var automation = sample("auto", .codex, "Harbor schedule", .idle, past)
+        automation.isAutomationRun = true
+        let catalog = [old, other, grok, automation, live, later, archived, old]
+        store.chatHistory = ChatHistory { _ in catalog }
+        store.ingest([live, later, archived], now: now)
+        store.hide(archived)
+        precondition(store.toggleLater(later) == true)
+        store.setGrokMainOnly(true)
+        let saved = defaults.data(forKey: "sessionHistory")
+        var nudged = false
+        store.onAttention = { _ in nudged = true }
+        func wait(_ place: ChatHistory.Place = .sidebar) {
+            let end = Date().addingTimeInterval(5)
+            while store.searchingHistory(in: place), Date() < end {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            precondition(!store.searchingHistory(in: place), "The background history search should finish")
+        }
+        store.setQuery("  ")
+        precondition(!store.searchingHistory(in: .sidebar) && store.shownRows.map(\.id) == [live.id])
+        store.setQuery("Harbor")
+        store.setQuery("TIDES codex")
+        wait()
+        precondition(store.shownRows.map(\.id) == [old.id] && store.selectedID == old.id &&
+                     store.shownRows[0].shortState == "History" && store.session(id: old.id)?.route == old.route &&
+                     store.removeTarget(allowSelection: true) == nil, "A historical match should open without Inbox actions")
+        store.setQuery("harbor")
+        store.searchHistory("maps", in: .board)
+        store.searchHistory("charts", in: .cockpit)
+        wait()
+        wait(.board)
+        wait(.cockpit)
+        precondition(store.historyMatches(in: .board).map(\.id) == [other.id] &&
+                     store.historyMatches(in: .cockpit).map(\.id) == [old.id])
+        store.searchHistory(nil, in: .board)
+        store.searchHistory(nil, in: .cockpit)
+        precondition(store.shownRows.map(\.id) == [later.id, live.id, archived.id, old.id, other.id],
+                     "Existing rows keep their order. History follows once per chat, best title match first")
+        precondition(!nudged && store.attentionCount == 0 && store.workingCount == 1 && store.inboxCount == 1 &&
+                     store.cockpitRows.map(\.id) == [live.id] && store.foundCount(for: .codex) == 1 &&
+                     defaults.data(forKey: "sessionHistory") == saved, "Searching must leave live and saved state alone")
+        store.setFilter(.later)
+        precondition(store.shownRows.map(\.id) == [later.id] && store.session(id: old.id) == nil)
+        store.setFilter(.archive)
+        precondition(store.shownRows.map(\.id) == [archived.id])
+        store.setFilter(.favorites)
+        precondition(store.shownRows.isEmpty)
+        store.setQuery(nil)
+        store.setFilter(.all)
+        store.openPalette()
+        store.typeInPalette("charts")
+        wait()
+        precondition(store.selectedPaletteEntry?.action == .chat(old.id) && store.selectedPaletteEntry?.section == "History")
+        defaults.set(false, forKey: Source.codex.enabledKey)
+        store.refreshPreferences()
+        wait()
+        precondition(store.paletteEntries.isEmpty && store.session(id: old.id) == nil)
+        defaults.set(true, forKey: Source.codex.enabledKey)
+        store.refreshPreferences()
+        store.closePalette()
+        store.setShowsAutomationRuns(true)
+        store.setQuery("schedule")
+        wait()
+        precondition(store.shownRows.map(\.id) == [automation.id])
+        store.setShowsAutomationRuns(false)
+        wait()
+        precondition(store.shownRows.isEmpty)
+        store.setQuery("winds")
+        wait()
+        precondition(store.shownRows.isEmpty)
+        store.setGrokMainOnly(false)
+        wait()
+        precondition(store.selectedID == grok.id)
+        store.setGrokMainOnly(true)
+        wait()
+        precondition(store.shownRows.isEmpty && store.selectedID == nil)
+        store.setQuery("charts")
+        wait()
+        precondition(store.togglePin(old) == true && store.shownRows.map(\.id) == [old.id])
+        store.setQuery(nil)
+        precondition(store.favoriteRows.map(\.id) == [old.id] && store.shownRows.map(\.id) == [live.id])
+        store.setQuery("maps")
+        wait()
+        precondition(store.shownRows.first?.isHistorical == true)
+        let resumed = sample(other.id, .cursor, other.title, .working, now)
+        store.ingest([live, later, archived, resumed])
+        precondition(store.shownRows.count == 1 && store.shownRows.first?.isHistorical == false &&
+                     store.session(id: other.id)?.status == .working, "A live scan replaces the history match in place")
+        print("Chat history checks passed for all five apps, search scope, ordering, selection and isolation.")
+    }
+
     private static func checkArchive(now: Date) {
         let suite = "side-eye.archive-self-test.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing test preferences") }
@@ -3428,6 +3548,9 @@ enum SelfChecks {
             await overlay.checkMoreMenuOpens()
             await overlay.checkTabSwitchRedraw(previewDirectory: previewDirectory)
             overlay.checkArchiveKeys()
+            store.chatHistory = sampleHistory()
+            await overlay.checkHistoryKeys(previewDirectory: previewDirectory)
+            store.chatHistory = nil
             precondition(!store.showsAllSummaries, "The default preview should show Compact")
             if let previewDirectory { overlay.renderPreview(in: previewDirectory) }
             // Chats are working in this list, so their marks are turning. Let the checks above finish

@@ -91,7 +91,10 @@ enum OverlayMetrics {
         // A header that opens the list sits flush under the tabs.
         let topInset: CGFloat = if case .header = items.first { 0 } else { listInset }
         var height = topInset + listInset + CGFloat(items.count - 1)
+        let limit = store.showsAllSummaries && store.numberEntry == nil ? maxBriefingListHeight : maxListHeight
         for (index, item) in items.enumerated() {
+            // Broad searches can match thousands of chats. Only measure previews until the panel is full.
+            if height >= limit { return limit }
             switch item {
             case .allClear:
                 height += allClearHeight
@@ -107,7 +110,7 @@ enum OverlayMetrics {
                 }
             }
         }
-        return min(height, store.showsAllSummaries && store.numberEntry == nil ? maxBriefingListHeight : maxListHeight)
+        return min(height, limit)
     }
 
     static let paletteRowHeight: CGFloat = 29
@@ -326,6 +329,7 @@ extension SessionRow {
     }
 
     var stateDescription: String? {
+        if isHistorical { return "Found in the app’s local history." }
         switch session.status {
         case .needsInput:
             return "Waiting for you to respond or approve."
@@ -604,7 +608,7 @@ struct SidebarView: View {
                 }
             }
             if store.isSearching && !jumping {
-                let placeholder = browsingArchive ? "Search archive" : "Search chats"
+                let placeholder = browsingArchive ? "Search archive" : store.filter == .all ? "Search all chats" : "Search chats"
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(colors.secondary)
@@ -905,7 +909,8 @@ struct SidebarView: View {
         // Status shows once per view, always in words: the Inbox has its group bands; flat lists
         // (Favorites, Later and search results) write it on the row, since an icon alone needs a legend.
         let archived = !browsingArchive && inArchive(row)
-        let stateLabel = store.groupsRows || browsingArchive ? nil : archived ? "Archived" : row.shortState
+        let inLater = store.filter == .all && store.isDeferred(row.id)
+        let stateLabel = store.groupsRows || browsingArchive ? nil : archived ? "Archived" : inLater ? "Later" : row.shortState
         // In Later, a chat with a return time shows it beside an alarm. One saved without a time keeps
         // its usual timestamp, so no row is left without one.
         let returnLabel = store.filter == .later
@@ -1041,6 +1046,10 @@ struct SidebarView: View {
         Button("Open", systemImage: "arrow.up.forward") { open(row.session) }
         if inArchive(row) {
             Button("Restore", systemImage: "arrow.uturn.backward") { restoreArchived(row.session) }
+        } else if row.isHistorical {
+            Button(store.isPinned(row.id) ? "Unfavorite" : "Favorite", systemImage: "star") {
+                togglePin(row.session)
+            }
         } else {
             Button(row.needsReview ? "Mark as read" : "Mark as unread",
                    systemImage: row.needsReview ? "checkmark.circle" : "circlebadge") {
@@ -1059,9 +1068,9 @@ struct SidebarView: View {
                     togglePin(row.session)
                 }
             }
-            if triages {
-                Button(store.filter == .later ? "Move back" : "Move to Later",
-                       systemImage: store.filter == .later ? "arrow.uturn.backward" : "clock") {
+            if triages, store.rows.contains(where: { $0.id == row.id }) {
+                Button(store.isDeferred(row.id) ? "Move back" : "Move to Later",
+                       systemImage: store.isDeferred(row.id) ? "arrow.uturn.backward" : "clock") {
                     toggleLater(row.session)
                 }
                 Button("Archive", systemImage: "archivebox") { hide(row.session) }
@@ -1113,6 +1122,7 @@ struct SidebarView: View {
 
     private var emptyTitle: String {
         if store.isLoading { return "Finding chats…" }
+        if store.searchingHistory(in: .sidebar) { return "Searching history…" }
         if !store.query.isEmpty { return "No chats match" }
         switch store.filter {
         case .all:
@@ -1131,10 +1141,10 @@ struct SidebarView: View {
     }
 
     private var emptyDescription: String? {
-        if store.isLoading { return nil }
+        if store.isLoading || store.searchingHistory(in: .sidebar) { return nil }
         if !store.query.isEmpty {
             if browsingArchive { return "Clear search to see the full archive." }
-            return store.filter == .all ? "Clear search to see all chats." : "Try a different search or tab."
+            return store.filter == .all ? "Try a chat title, app or workspace." : "Try a different search or tab."
         }
         switch store.filter {
         case .all:
@@ -1300,7 +1310,8 @@ struct SidebarView: View {
         let entries = store.paletteEntries
         if entries.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Nothing matches").font(.system(size: 14, weight: .semibold))
+                Text(store.searchingHistory(in: .sidebar) ? "Searching history…" : "Nothing matches")
+                    .font(.system(size: 14, weight: .semibold))
                 Text("Try a chat’s name or a command like “archive”.")
                     .font(.system(size: 13))
                     .foregroundStyle(colors.body)
@@ -1545,7 +1556,7 @@ private struct SidebarRow: View {
         }
         .help([session.title, session.source.name, session.detail, isMain ? "Main Grok Bot agent" : nil, row.stateTitle,
                row.stateDescription, row.timestampDescription, session.stateSummary, keyHelp, actionHelp,
-               keyboardSelected && !jumping ? (row.needsReview ? "⌘U Mark as read" : "⌘U Mark as unread") : nil]
+               keyboardSelected && !jumping && !row.isHistorical ? (row.needsReview ? "⌘U Mark as read" : "⌘U Mark as unread") : nil]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityLabel(session.title)
         .accessibilityValue([session.source.name, isMain ? "Main agent" : nil, archived ? "Archived" : nil, row.stateTitle,
