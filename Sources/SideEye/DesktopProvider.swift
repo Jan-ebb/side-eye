@@ -40,6 +40,19 @@ final class DesktopProvider: @unchecked Sendable {
         return cursor + grok + antigravity
     }
 
+    /// Search reads the apps' own lists without a cutoff. A nil cutoff means metadata only:
+    /// include archived chats and leave status to the live scan, without reading transcripts.
+    func history() -> [Session] {
+        var sessions: [Session] = []
+        if Source.cursor.isEnabled(in: defaults) { sessions += cursorSessions(since: nil) }
+        if Source.grok.isEnabled(in: defaults) { sessions += grokSessions(since: nil) }
+        if Source.antigravity.isEnabled(in: defaults),
+           let chats = AntigravityStore.chats(home: home, forHistory: true) {
+            sessions += chats.map { Self.antigravitySession($0, status: .idle) }
+        }
+        return sessions
+    }
+
     private func antigravitySessions(since cutoff: Date) -> [Session] {
         // Antigravity writes its list, or the log beside it, whenever a chat changes.
         let list = home.appending(path: AntigravityStore.folder + "/conversation_summaries.db")
@@ -59,24 +72,25 @@ final class DesktopProvider: @unchecked Sendable {
         }
         guard !recent.isEmpty else { return [] }
         let open = AntigravityStore.isOpen(home: home)
-        return recent.map { chat in
-            let summary = chat.summary
-            let status = summary.status(open: open)
-            let updatedAt = Date(timeIntervalSince1970: summary.modifiedAt)
-            return Session(
-                id: "antigravity:\(chat.id)", source: .antigravity,
-                title: Self.displayTitle(summary.title, fallback: "Antigravity chat"),
-                detail: summary.folder ?? "",
-                status: status, updatedAt: updatedAt,
-                route: .antigravity(chat: chat.id),
-                // Antigravity knows whether you had the chat open since, so a read reply stays in Review without a dot.
-                reviewedBySource: status == .ready && !summary.isUnread ? true : nil,
-                completedAt: status == .ready ? updatedAt : nil
-            )
-        }
+        return recent.map { Self.antigravitySession($0, status: $0.summary.status(open: open)) }
     }
 
-    private func cursorSessions(since cutoff: Date) -> [Session] {
+    private static func antigravitySession(_ chat: AntigravityStore.Chat, status: SessionStatus) -> Session {
+        let summary = chat.summary
+        let updatedAt = Date(timeIntervalSince1970: summary.modifiedAt)
+        return Session(
+            id: "antigravity:\(chat.id)", source: .antigravity,
+            title: displayTitle(summary.title, fallback: "Antigravity chat"),
+            detail: summary.folder ?? "",
+            status: status, updatedAt: updatedAt,
+            route: .antigravity(chat: chat.id),
+            // Antigravity knows whether you had the chat open since, so a read reply stays in Review without a dot.
+            reviewedBySource: status == .ready && !summary.isUnread ? true : nil,
+            completedAt: status == .ready ? updatedAt : nil
+        )
+    }
+
+    private func cursorSessions(since cutoff: Date?) -> [Session] {
         let url = home.appending(path: "Library/Application Support/Cursor/User/globalStorage/state.vscdb")
         var sessions: [Session] = []
         if let database = ReadOnlyDatabase(url) {
@@ -86,8 +100,8 @@ final class DesktopProvider: @unchecked Sendable {
         // lists know is taken from the one that heard from it last.
         var places = Dictionary(sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         var hidden: Set<String> = []
-        let rows = cursorRoster()
-        let open = rows.isEmpty || cursorIsOpen()
+        let rows = cursorRoster(forHistory: cutoff == nil)
+        let open = cutoff != nil && !rows.isEmpty && cursorIsOpen()
         for row in rows {
             guard Self.validAgentID(row.sessionId), let stamp = row.updatedAtMs else { continue }
             let id = "cursor:\(row.sessionId)"
@@ -95,7 +109,7 @@ final class DesktopProvider: @unchecked Sendable {
                 row, cloudPhase: row.hostId == "cloud" ? cursorCloudPhases[row.sessionId] : nil, since: cutoff, cursorIsOpen: open)
             if let place = places[id] {
                 guard Date(timeIntervalSince1970: stamp / 1000) >= sessions[place].updatedAt else { continue }
-                // A chat archived in the agents window goes, even if the editor's list still shows it.
+                // A newer roster can hide an editor row, e.g. a worker, or an archive in the live scan.
                 if let session { sessions[place] = session } else { hidden.insert(id) }
             } else if let session {
                 places[id] = sessions.count
@@ -115,8 +129,12 @@ final class DesktopProvider: @unchecked Sendable {
     /// each with whether it is running, waiting for you or unread. Beside it Cursor saves a list of
     /// cloud agents with the phase each is in, which is read along with it. Chromium writes both to
     /// disk about once a minute at most, so what is read here can be that far behind.
-    private func cursorRoster() -> [CursorRosterRow] {
+    private func cursorRoster(forHistory: Bool) -> [CursorRosterRow] {
         let folder = home.appending(path: Self.cursorRosterFolder)
+        if forHistory {
+            return LevelDBReader.localStorageText(key: Self.cursorRosterKey, origin: Self.cursorRosterOrigin, in: folder)
+                .flatMap(Self.cursorRosterRows(in:)) ?? []
+        }
         let files = ((try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])) ?? [])
             .filter { ["log", "ldb"].contains($0.pathExtension) }
@@ -164,14 +182,31 @@ final class DesktopProvider: @unchecked Sendable {
         return phases
     }
 
-    static func cursorRosterSession(_ row: CursorRosterRow, cloudPhase: String? = nil, since cutoff: Date,
+    static func cursorRosterSession(_ row: CursorRosterRow, cloudPhase: String? = nil, since cutoff: Date?,
                                     cursorIsOpen: Bool) -> Session? {
         // Chats from other apps that Cursor lists, such as Claude Code, are read from those apps.
-        guard validAgentID(row.sessionId), row.archived != true, row.draft != true, row.parentId == nil,
-              row.cloudSubagent != true, row.source != "third_party", let stamp = row.updatedAtMs else { return nil }
+        guard validAgentID(row.sessionId), cutoff == nil || row.archived != true, row.draft != true, row.parentId == nil,
+              row.cloudSubagent != true, row.source != "third_party", let stamp = row.updatedAtMs,
+              let activity = Int64(exactly: stamp.rounded(.towardZero)) else { return nil }
         let updatedAt = Date(timeIntervalSince1970: stamp / 1000)
-        guard updatedAt >= cutoff else { return nil }
+        if let cutoff, updatedAt < cutoff { return nil }
         let isCloud = row.hostId == "cloud"
+        let status = cutoff == nil ? .idle : cursorStatus(row, cloudPhase: cloudPhase, cursorIsOpen: cursorIsOpen)
+        return Session(
+            id: "cursor:\(row.sessionId)", source: .cursor,
+            title: displayTitle(row.title, fallback: isCloud ? "Cursor cloud agent" : "Cursor chat"),
+            detail: cursorDetail(isCloud: isCloud, place: row.place), status: status, updatedAt: updatedAt,
+            route: isCloud
+                ? agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/background-agent", id: row.sessionId, queryName: "bcId")
+                : agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/agent", id: row.sessionId),
+            activityID: cutoff == nil ? nil : String(activity),
+            reviewedBySource: status == .ready && row.unread != true ? true : nil,
+            completedAt: status == .ready ? updatedAt : nil,
+            repository: row.place?.repository
+        )
+    }
+
+    private static func cursorStatus(_ row: CursorRosterRow, cloudPhase: String?, cursorIsOpen: Bool) -> SessionStatus {
         var running: Bool
         switch cloudPhase {
         // Cursor saves a cloud agent's phase the moment it changes and the roster some seconds later,
@@ -183,30 +218,16 @@ final class DesktopProvider: @unchecked Sendable {
         // The phase is the agent's own turn only: one that finished its turn while subagents or project
         // workers carry on is still at work, as Cursor's own list shows it.
         running = running || row.isDelegating
-        let status: SessionStatus
         if row.status == "awaiting-input" || row.hasHelperWaiting {
-            status = .needsInput
+            return .needsInput
         } else if running {
             // Cursor saves the roster only while it is open, so a closed Cursor's "running" may be long over.
-            status = cursorIsOpen ? .working : .unknown
+            return cursorIsOpen ? .working : .unknown
         } else if row.unread == true || row.noTurnRan != true {
             // A finished reply you have read stays in Review, marked read, instead of turning idle.
-            status = .ready
-        } else {
-            status = .idle
+            return .ready
         }
-        return Session(
-            id: "cursor:\(row.sessionId)", source: .cursor,
-            title: displayTitle(row.title, fallback: isCloud ? "Cursor cloud agent" : "Cursor chat"),
-            detail: cursorDetail(isCloud: isCloud, place: row.place), status: status, updatedAt: updatedAt,
-            route: isCloud
-                ? agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/background-agent", id: row.sessionId, queryName: "bcId")
-                : agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/agent", id: row.sessionId),
-            activityID: String(Int64(stamp)),
-            reviewedBySource: status == .ready && row.unread != true ? true : nil,
-            completedAt: status == .ready ? updatedAt : nil,
-            repository: row.place?.repository
-        )
+        return .idle
     }
 
     /// A local agent's folder, as Codex shows one; a cloud agent's repository after "Cloud agent".
@@ -218,9 +239,12 @@ final class DesktopProvider: @unchecked Sendable {
         return place?.folder ?? ""
     }
 
-    private func cursorLocalSessions(in database: ReadOnlyDatabase, since cutoff: Date) -> [Session] {
-        // Limit the recent headers first. Pull only the persisted generation status from the larger row.
-        let query = """
+    private func cursorLocalSessions(in database: ReadOnlyDatabase, since cutoff: Date?) -> [Session] {
+        // Search only needs headers. The live scan limits these before looking up generation status.
+        let query = cutoff == nil ? """
+        SELECT composerId, recency, value, NULL, NULL FROM composerHeaders
+        WHERE COALESCE(isSubagent, 0) = 0
+        """ : """
         WITH recent AS (
             SELECT composerId, recency, value FROM composerHeaders
             WHERE COALESCE(isArchived, 0) = 0 AND COALESCE(isSubagent, 0) = 0 AND recency >= ?1
@@ -235,15 +259,18 @@ final class DesktopProvider: @unchecked Sendable {
                json_extract(json, '$.lastUpdatedAt')
         FROM bodies
         """
-        let cutoffMilliseconds = Int64(cutoff.timeIntervalSince1970 * 1000)
-        return database.read(query, bind: { sqlite3_bind_int64($0, 1, cutoffMilliseconds) }) { row -> Session? in
+        return database.read(query, bind: { statement in
+            if let cutoff { sqlite3_bind_int64(statement, 1, Int64(cutoff.timeIntervalSince1970 * 1000)) }
+        }) { row -> Session? in
             guard let id = row.string(0), Self.validAgentID(id),
                   let value = row.data(2),
                   let header = try? JSONDecoder().decode(CursorHeader.self, from: value),
                   header.isDraft != true else { return nil }
             let generation = row.string(3)
             let status: SessionStatus
-            if header.hasBlockingPendingActions == true || header.hasPendingPlan == true {
+            if cutoff == nil {
+                status = .idle
+            } else if header.hasBlockingPendingActions == true || header.hasPendingPlan == true {
                 status = .needsInput
             } else if generation == "generating" {
                 status = .working
@@ -260,14 +287,14 @@ final class DesktopProvider: @unchecked Sendable {
                 id: "cursor:\(id)", source: .cursor, title: Self.displayTitle(header.name, fallback: "Cursor chat"),
                 status: status, updatedAt: Self.milliseconds(row.int64(1)),
                 route: Self.agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/agent", id: id),
-                activityID: String(row.int64(1)),
+                activityID: cutoff == nil ? nil : String(row.int64(1)),
                 reviewedBySource: status == .ready && header.hasUnreadMessages != true ? true : nil,
                 completedAt: completion
             )
         }
     }
 
-    private func cursorCloudSessions(in database: ReadOnlyDatabase, since cutoff: Date) -> [Session] {
+    private func cursorCloudSessions(in database: ReadOnlyDatabase, since cutoff: Date?) -> [Session] {
         let account = database.read("SELECT value FROM ItemTable WHERE key = 'glass.lastSignedInAuthId'") {
             $0.string(0)
         }.first
@@ -283,13 +310,16 @@ final class DesktopProvider: @unchecked Sendable {
             return try? JSONDecoder().decode([CursorCloudRow].self, from: data)
         }.first ?? []
         return rows.compactMap { row in
-            guard Self.validAgentID(row.bcId), row.isArchived != true, row.isKilled != true,
-                  row.workflowStatus != 4, row.workflowStatus != 5 else { return nil }
+            guard Self.validAgentID(row.bcId), row.isKilled != true,
+                  (cutoff == nil && row.isArchived == true) ||
+                  (row.isArchived != true && row.workflowStatus != 4 && row.workflowStatus != 5) else { return nil }
             let stamp = max(row.lastMessageActivityAtMs ?? 0, row.updatedAt ?? 0, row.createdAt ?? 0)
             let updatedAt = Self.milliseconds(stamp)
-            guard updatedAt >= cutoff else { return nil }
+            if let cutoff, updatedAt < cutoff { return nil }
             let status: SessionStatus
-            if row.hasPendingInteraction == true {
+            if cutoff == nil {
+                status = .idle
+            } else if row.hasPendingInteraction == true {
                 status = .needsInput
             } else if [1, 6, 7].contains(row.workflowStatus ?? 0) ||
                         ((row.workflowStatus ?? 0) == 0 && [1, 4].contains(row.status ?? 0)) {
@@ -305,14 +335,14 @@ final class DesktopProvider: @unchecked Sendable {
                 id: "cursor:\(row.bcId)", source: .cursor, title: Self.displayTitle(row.name, fallback: "Cursor cloud agent"),
                 detail: "Cloud agent", status: status, updatedAt: updatedAt,
                 route: Self.agentRoute(scheme: "cursor", authority: "anysphere.cursor-deeplink", path: "/background-agent", id: row.bcId, queryName: "bcId"),
-                activityID: String(row.lastMessageActivityAtMs ?? stamp),
+                activityID: cutoff == nil ? nil : String(row.lastMessageActivityAtMs ?? stamp),
                 reviewedBySource: status == .ready && row.isUnread != true ? true : nil,
                 completedAt: status == .ready ? Self.milliseconds(row.lastMessageActivityAtMs ?? stamp) : nil
             )
         }
     }
 
-    private func grokSessions(since cutoff: Date) -> [Session] {
+    private func grokSessions(since cutoff: Date?) -> [Session] {
         let root = home.appending(path: "Library/Application Support/Grok Bot/sand-client-persistence")
         // Read the roster identified by Grok Bot's account pointer.
         let slotURL = root.appending(path: Self.grokBlobName("sand.client.slice.client-meta.account-slot"))
@@ -360,13 +390,13 @@ final class DesktopProvider: @unchecked Sendable {
             guard Self.validAgentID(row.id), row.isHiddenFromSidebar != true, row.isRemovedFromSidebar != true else { return nil }
             let activity = max(row.localActivityAt ?? 0, row.lastActivityAt ?? 0)
             let updatedAt = Self.milliseconds(activity > 0 ? activity : (row.createdAt ?? 0))
-            guard updatedAt >= cutoff else { return nil }
+            if let cutoff, updatedAt < cutoff { return nil }
             // Grok Bot keeps no running flag on disk, so read the end of a recently active transcript.
-            let tail = now.timeIntervalSince(updatedAt) < Self.grokTailWindow
+            let tail = cutoff != nil && now.timeIntervalSince(updatedAt) < Self.grokTailWindow
                 ? grokTail(at: root.appending(path: Self.grokBlobName(prefix + "transcript.replicas." + row.id)), id: row.id)
                 : nil
             let unread = row.hasUnread == true || (row.unreadCount ?? 0) > 0 || (row.unreadThreadCount ?? 0) > 0
-            let status = Self.grokStatus(
+            let status = cutoff == nil ? .idle : Self.grokStatus(
                 awaitingInput: row.awaitingUserResponse != nil, unread: unread,
                 agentRepliedLast: tail.map { !$0.fromUser } ?? Self.grokAgentSpokeLast(row.newestEntryId ?? row.lastMessageId),
                 tail: tail, now: now)
@@ -375,7 +405,7 @@ final class DesktopProvider: @unchecked Sendable {
                 title: Self.displayTitle(row.name, fallback: Self.displayTitle(row.title, fallback: "Grok Bot chat")),
                 status: status, updatedAt: updatedAt,
                 route: Self.agentRoute(scheme: "grokbot", authority: "app", path: "/v1/agent", id: row.id),
-                activityID: row.awaitingUserResponse?.since.map(String.init) ?? row.newestEntryId ?? row.lastMessageId,
+                activityID: cutoff == nil ? nil : row.awaitingUserResponse?.since.map(String.init) ?? row.newestEntryId ?? row.lastMessageId,
                 // Grok Bot knows whether you read the reply, so a read one stays in Review without a dot.
                 reviewedBySource: status == .ready && !unread ? true : nil,
                 completedAt: status == .ready ? updatedAt : nil

@@ -111,6 +111,7 @@ enum SelfChecks {
         checkSearchFindsArchive(now: now)
         checkCodexHistory()
         checkClaudeHistory()
+        checkDesktopHistory()
         checkArchiveReturns(now: now)
         checkGrouping(now: now)
         checkPalette(now: now)
@@ -1692,7 +1693,7 @@ enum SelfChecks {
     }
 
     /// A LevelDB log: 32 KB blocks of record fragments, each with a 7-byte header.
-    private static func fixtureLevelLog(_ batches: [(sequence: UInt64, writes: [(key: [UInt8], value: [UInt8]?)])]) -> [UInt8] {
+    static func fixtureLevelLog(_ batches: [(sequence: UInt64, writes: [(key: [UInt8], value: [UInt8]?)])]) -> [UInt8] {
         var log: [UInt8] = []
         for batch in batches {
             var record = fixtureLittleEndian(batch.sequence, count: 8) + fixtureLittleEndian(UInt64(batch.writes.count), count: 4)
@@ -1943,7 +1944,7 @@ enum SelfChecks {
         precondition(settings.canOpenAntigravityChat, "Once macOS allows it, Settings says so")
     }
 
-    private static func fixtureVarint(_ value: Int) -> [UInt8] {
+    static func fixtureVarint(_ value: Int) -> [UInt8] {
         var value = value
         var bytes: [UInt8] = []
         while value >= 0x80 {

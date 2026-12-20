@@ -62,28 +62,29 @@ enum AntigravityStore {
         var isUnread: Bool { isMarkedUnread || modifiedAt.rounded(.down) > viewedAt }
     }
 
-    /// Every chat in Antigravity's list, newest first, or nil if the list cannot be read right now.
-    static func chats(home: URL) -> [Chat]? {
+    /// The live scan reads the newest rows. Search reads the whole list, one summary at a time.
+    static func chats(home: URL, forHistory: Bool = false) -> [Chat]? {
         let url = home.appendingPathComponent(folder).appendingPathComponent("conversation_summaries.db")
-        let found = rows(in: url, """
+        let order = forHistory ? "" : "ORDER BY last_modified_time DESC LIMIT \(maximumChats)"
+        return rows(in: url, """
             SELECT conversation_id, raw_summary FROM conversation_summaries
             WHERE length(raw_summary) BETWEEN 1 AND \(maximumSummarySize)
-            ORDER BY last_modified_time DESC LIMIT \(maximumChats)
-            """)
-        return found?.compactMap { row in
+            \(order)
+            """) { row in
             guard let id = string(row[0]), isChatID(id) else { return nil }
-            return Chat(id: id, summary: summary(row[1]))
+            let summary = summary(row[1], forHistory: forHistory)
+            guard !forHistory || (summary.isListed && (summary.modifiedAt > 0 || summary.title != nil)) else { return nil }
+            return Chat(id: id, summary: summary)
         }
     }
 
     static func summary(of chat: String, home: URL) -> Summary? {
         guard isChatID(chat) else { return nil }
         let url = home.appendingPathComponent(folder).appendingPathComponent("conversation_summaries.db")
-        let found = rows(in: url, """
+        return rows(in: url, """
             SELECT raw_summary FROM conversation_summaries
             WHERE conversation_id = ?1 AND length(raw_summary) BETWEEN 1 AND \(maximumSummarySize)
-            """, argument: chat)
-        return found?.first.map { summary($0[0]) }
+            """, argument: chat) { summary($0[0]) }?.first
     }
 
     /// A chat is named by a UUID, which is also the name of its file.
@@ -91,9 +92,11 @@ enum AntigravityStore {
         id.count == 36 && UUID(uuidString: id) != nil
     }
 
-    static func summary(_ bytes: [UInt8]) -> Summary {
+    static func summary(_ bytes: [UInt8], forHistory: Bool = false) -> Summary {
         var result = Summary()
         for field in fields(bytes) {
+            // Search needs the title, time, folder and visibility flags. Skip pending questions and status.
+            if forHistory && ![1, 3, 15, 17, 22].contains(field.number) { continue }
             switch field.number {
             case 1: result.title = result.title ?? string(field.bytes)
             case 3: result.modifiedAt = time(field.bytes)
@@ -110,7 +113,7 @@ enum AntigravityStore {
                     switch note.number {
                     case 1: result.title = string(note.bytes) ?? result.title
                     case 3: if let tag = string(note.bytes) { tags.insert(tag) }
-                    case 4: if note.value != 0 { result.isListed = false }
+                    case 4: if !forHistory && note.value != 0 { result.isListed = false }
                     case 7: result.viewedAt = time(note.bytes)
                     case 8: result.isMarkedUnread = note.value != 0
                     case 20: result.isListed = false
@@ -179,11 +182,11 @@ enum AntigravityStore {
             WHERE step_type IN (14, 15, 82, 138) AND status NOT IN (4, 5)
               AND length(step_payload) BETWEEN 1 AND \(maximumStepSize)
             ORDER BY idx DESC LIMIT \(maximumSteps)
-            """) else { return nil }
+            """, map: { $0[0] }) else { return nil }
         var turn = Turn()
         var length = 0
         for row in steps {
-            let step = fields(row[0])
+            let step = fields(row)
             if let input = step.first(where: { $0.number == 19 }) {
                 turn.request = request(input.bytes)
                 break
@@ -256,8 +259,9 @@ enum AntigravityStore {
         return name.isEmpty || name == "/" ? nil : name
     }
 
-    /// The rows of a query as each column's bytes, or nil if the database cannot be read.
-    private static func rows(in url: URL, _ sql: String, argument: String? = nil) -> [[[UInt8]]]? {
+    /// Decode each row before advancing so the raw bytes of the whole history never accumulate.
+    private static func rows<Value>(in url: URL, _ sql: String, argument: String? = nil,
+                                    map: ([[UInt8]]) -> Value?) -> [Value]? {
         guard FileManager.default.fileExists(atPath: url.path), let database = ReadOnlySQLite.open(url) else { return nil }
         defer { sqlite3_close(database) }
         sqlite3_busy_timeout(database, 60)
@@ -268,13 +272,14 @@ enum AntigravityStore {
             let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
             guard sqlite3_bind_text(statement, 1, argument, -1, transient) == SQLITE_OK else { return nil }
         }
-        var result: [[[UInt8]]] = []
+        var result: [Value] = []
         var state = sqlite3_step(statement)
         while state == SQLITE_ROW {
-            result.append((0..<sqlite3_column_count(statement)).map { column in
+            let row: [[UInt8]] = (0..<sqlite3_column_count(statement)).map { column in
                 guard let bytes = sqlite3_column_blob(statement, column) else { return [] }
                 return [UInt8](UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, column))))
-            })
+            }
+            if let value = map(row) { result.append(value) }
             state = sqlite3_step(statement)
         }
         return state == SQLITE_DONE ? result : nil
