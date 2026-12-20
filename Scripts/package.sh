@@ -83,7 +83,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Side Eye uses Automation to switch to the exact terminal tab for a Claude Code session when you open it.</string>
+    <string>Side Eye uses Automation to switch to a running Claude Code session or resume a saved one in Terminal when you open it.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

@@ -110,6 +110,7 @@ enum SelfChecks {
         checkArchive(now: now)
         checkSearchFindsArchive(now: now)
         checkCodexHistory()
+        checkClaudeHistory()
         checkArchiveReturns(now: now)
         checkGrouping(now: now)
         checkPalette(now: now)

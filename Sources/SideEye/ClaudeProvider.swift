@@ -91,9 +91,9 @@ final class ClaudeProvider: @unchecked Sendable {
     private var registrySignature = Set<String>()
     private var registryChangedAt = Date.distantPast
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, config: URL? = nil) {
         self.home = home
-        let config = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
+        let config = config ?? ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
             .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
             ?? home.appendingPathComponent(".claude", isDirectory: true)
         registry = config.appendingPathComponent("sessions", isDirectory: true)
@@ -211,6 +211,141 @@ final class ClaudeProvider: @unchecked Sendable {
         desktopCache = desktopCache.filter { liveIDs.contains($0.key) }
         lastSessions = sessions
         return Array(sessions.values)
+    }
+
+    /// Search the saved chats without consulting the running CLI. Desktop also writes CLI transcripts.
+    /// Prefer the Desktop link and the same ID the live registry uses for those chats.
+    func history() -> [Session] {
+        var sessions: [String: Session] = [:]
+        var desktopTranscripts = Set<String>()
+        let accounts = Self.children(of: desktopRoot, directories: true)
+        for folder in accounts.flatMap({ Self.children(of: $0, directories: true) }) {
+            for file in Self.children(of: folder, directories: false) where file.pathExtension == "json" {
+                let id = file.deletingPathExtension().lastPathComponent
+                guard let route = Self.desktopRoute(id),
+                      let entry = Self.read(SavedDesktop.self, from: file, maximumSize: 2 * 1_024 * 1_024)
+                else { continue }
+                if let cli = entry.cliSessionId { desktopTranscripts.insert(cli.lowercased()) }
+                if let cli = entry.lastAssistantCliSessionId { desktopTranscripts.insert(cli.lowercased()) }
+                let directory = [entry.cwd, entry.originCwd].compactMap { $0 }.first(where: Self.validAbsolutePath) ?? "/"
+                let updated = entry.lastTurnEdgeAt.map(Self.date) ?? Self.modified(file)
+                let row = Session(id: "claude:" + id, source: .claude,
+                                  title: Self.title(entry.title, directory: directory),
+                                  detail: Self.detail(directory, desktop: true), status: .idle,
+                                  updatedAt: updated, route: .url(route))
+                if let other = sessions[row.id], other.updatedAt >= updated { continue }
+                sessions[row.id] = row
+            }
+        }
+        for entry in registryEntries() where entry.entrypoint == "claude-desktop" {
+            if let host = entry.hostSessionId, sessions["claude:" + host] != nil {
+                desktopTranscripts.insert(entry.sessionId.lowercased())
+            }
+        }
+
+        let projects = registry.deletingLastPathComponent().appendingPathComponent("projects")
+        for folder in Self.children(of: projects, directories: true) {
+            let indexFile = folder.appendingPathComponent("sessions-index.json")
+            let index = Self.read(ProjectIndex.self, from: indexFile, maximumSize: 8 * 1_024 * 1_024)
+            let indexedAt = Self.modified(indexFile)
+            let entries = Dictionary((index?.entries ?? []).map { ($0.sessionId, $0) }, uniquingKeysWith: { _, b in b })
+            // Only top-level UUID files are resumable sessions. Never descend into subagent folders.
+            for file in Self.children(of: folder, directories: false) where file.pathExtension == "jsonl" {
+                let id = file.deletingPathExtension().lastPathComponent
+                guard UUID(uuidString: id) != nil, !desktopTranscripts.contains(id.lowercased()) else { continue }
+                let updated = Self.modified(file)
+                // A rename can be newer than the index. In that case check the transcript tail too.
+                let header = autoreleasepool {
+                    Self.projectHeader(file, indexed: entries[id], current: updated <= indexedAt)
+                }
+                guard let header, Self.validAbsolutePath(header.directory) else { continue }
+                let key = "claude:" + id
+                if let other = sessions[key], other.updatedAt >= updated { continue }
+                sessions[key] = Session(id: key, source: .claude,
+                                        title: Self.title(header.title, directory: header.directory),
+                                        detail: Self.detail(header.directory, desktop: false),
+                                        status: .idle, updatedAt: updated,
+                                        route: .claude(sessionID: id, directory: header.directory, tty: nil))
+            }
+        }
+        return Array(sessions.values)
+    }
+
+    private struct SavedDesktop: Decodable {
+        let title: String?
+        let cwd: String?
+        let originCwd: String?
+        let lastTurnEdgeAt: Int64?
+        let cliSessionId: String?
+        let lastAssistantCliSessionId: String?
+    }
+
+    private struct ProjectIndex: Decodable {
+        struct Entry: Decodable {
+            let sessionId: String
+            let isSidechain: Bool?
+            let projectPath: String?
+            let customTitle: String?
+            let summary: String?
+            let firstPrompt: String?
+        }
+        let entries: [Entry]
+    }
+
+    private static func children(of folder: URL, directories: Bool) -> [URL] {
+        let kind: URLResourceKey = directories ? .isDirectoryKey : .isRegularFileKey
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [
+            kind, .contentModificationDateKey, .fileSizeKey
+        ], options: [.skipsHiddenFiles])) ?? []
+        return urls.filter { url in
+            let values = try? url.resourceValues(forKeys: [kind])
+            return (directories ? values?.isDirectory : values?.isRegularFile) == true
+        }
+    }
+
+    private static func modified(_ file: URL) -> Date {
+        (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    /// A project may have no index or omit newer chats. Read just the beginning for the folder and
+    /// first request, and the end for a rename. Never retain a transcript or parse the middle of one.
+    private static func projectHeader(_ file: URL, indexed: ProjectIndex.Entry?,
+                                      current: Bool) -> (directory: String, title: String?)? {
+        guard indexed?.isSidechain != true else { return nil }
+        if current, let directory = indexed?.projectPath,
+           let title = indexed?.customTitle ?? indexed?.summary ?? indexed?.firstPrompt {
+            return (directory, title)
+        }
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard var bytes = try? handle.read(upToCount: 32 * 1_024) else { return nil }
+        if let size = try? handle.seekToEnd(), size > 32 * 1_024 {
+            let offset = max(size - 8 * 1_024, UInt64(bytes.count))
+            try? handle.seek(toOffset: offset)
+            if offset > bytes.count { bytes.append(0x0a) }
+            if let tail = try? handle.read(upToCount: 8 * 1_024) { bytes.append(tail) }
+        }
+        var directory = indexed?.projectPath
+        var title = indexed?.customTitle
+        var generated = indexed?.summary
+        var prompt = indexed?.firstPrompt
+        for line in bytes.split(separator: 0x0a) {
+            guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  row["isSidechain"] as? Bool != true, row["isMeta"] as? Bool != true else { continue }
+            if let name = row["customTitle"] as? String { title = name }
+            if let name = row["aiTitle"] as? String { generated = name }
+            if directory == nil { directory = row["cwd"] as? String }
+            guard prompt == nil, row["type"] as? String == "user",
+                  let message = row["message"] as? [String: Any] else { continue }
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            let content = message["content"] as? String ?? blocks.compactMap {
+                $0["type"] as? String == "text" ? $0["text"] as? String : nil
+            }.joined(separator: " ")
+            let text = content.prefix(500).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !text.isEmpty, !text.hasPrefix("<"), !text.hasPrefix("[Request interrupted") { prompt = text }
+        }
+        guard let directory else { return nil }
+        return (directory, title ?? generated ?? prompt)
     }
 
     private func registryEntries() -> [RegistryEntry] {
@@ -486,9 +621,18 @@ final class ClaudeProvider: @unchecked Sendable {
     }
 
     @MainActor
-    static func jump(sessionID: String, directory _: String, tty: String?) -> Bool {
-        guard UUID(uuidString: sessionID) != nil, let tty,
-              tty.range(of: #"^/dev/ttys?[A-Za-z0-9]+$"#, options: .regularExpression) != nil,
+    static func jump(sessionID: String, directory: String, tty: String?) -> Bool {
+        guard UUID(uuidString: sessionID) != nil else { return false }
+        // Only a result from history has no TTY. A stale live route must never start a second process.
+        guard let tty else {
+            var isDirectory: ObjCBool = false
+            guard let executable = claudeExecutable(in: FileManager.default.homeDirectoryForCurrentUser),
+                  let command = resumeCommand(sessionID: sessionID, directory: directory, executable: executable),
+                  FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { return false }
+            return runInTerminal(command)
+        }
+        guard tty.range(of: #"^/dev/ttys?[A-Za-z0-9]+$"#, options: .regularExpression) != nil,
               let pid = liveInteractivePID(sessionID: sessionID, tty: tty) else { return false }
         if let bundleID = owningTerminal(pid: pid) {
             return focusTerminal(tty: tty, owningBundle: bundleID)
@@ -529,12 +673,28 @@ final class ClaudeProvider: @unchecked Sendable {
 
     @MainActor
     static func jumpBackground(id: String, directory: String) -> Bool {
-        guard validBackgroundID(id), directory.hasPrefix("/"),
+        guard validBackgroundID(id), validAbsolutePath(directory),
               let executable = claudeExecutable(in: FileManager.default.homeDirectoryForCurrentUser) else {
             return false
         }
         let command = "cd -- " + shellQuote(directory) + " && exec " + shellQuote(executable.path) +
             " attach " + shellQuote(id)
+        return runInTerminal(command)
+    }
+
+    private static func validAbsolutePath(_ path: String) -> Bool {
+        path.hasPrefix("/") && path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+    }
+
+    static func resumeCommand(sessionID: String, directory: String, executable: URL) -> String? {
+        guard sessionID.utf8.count == 36, UUID(uuidString: sessionID) != nil,
+              validAbsolutePath(directory), validAbsolutePath(executable.path) else { return nil }
+        return "cd -- " + shellQuote(directory) + " && exec " + shellQuote(executable.path) +
+            " --resume " + shellQuote(sessionID)
+    }
+
+    @MainActor
+    private static func runInTerminal(_ command: String) -> Bool {
         return runAppleScript("""
             tell application id "com.apple.Terminal"
                 do script \(appleScriptQuote(command))
