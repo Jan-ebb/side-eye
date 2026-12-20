@@ -3501,6 +3501,16 @@ enum SelfChecks {
             try? await Task.sleep(for: .milliseconds(200))
             if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-unselected.png")) }
 
+            store.chatHistory = sampleHistory()
+            board.sendTestKey("k", code: 40, flags: .command)
+            board.sendTestKey("harbor", code: 4)
+            await waitForHistory(store, in: .board)
+            precondition(board.paletteItems("harbor").map(\.id) == ["chat:harbor", "chat:tide"])
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-history.png")) }
+            board.sendTestKey("\r", code: 36)
+            precondition(opened.last == "harbor" && board.board.palette == nil && board.model.selectedID == nil,
+                         "A history match has no card to focus. Return should open it directly")
+
             board.close()
             precondition(!board.isShowing && NSApp.activationPolicy() == .accessory,
                          "Closing the board should take the Dock icon away again")

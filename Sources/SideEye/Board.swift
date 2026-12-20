@@ -76,7 +76,10 @@ final class BoardModel: ObservableObject {
     @Published var filter: String?
     /// Whether keys type into the filter.
     @Published var typing = false
-    @Published var palette: BoardPalette?
+    @Published var palette: BoardPalette? {
+        didSet { if oldValue?.query != palette?.query { onSearch?(palette?.query) } }
+    }
+    var onSearch: ((String?) -> Void)?
     @Published var showsHelp = false
     /// The first key of a sequence, such as G, while the second is awaited.
     @Published var chord: String?
@@ -158,6 +161,7 @@ final class BoardController: NSObject, NSWindowDelegate {
         self.remembersFrame = remembersFrame
         model = CockpitModel(defaults: nil)
         board = BoardModel(defaults: defaults)
+        board.onSearch = { [weak store] in store?.searchHistory($0, in: .board) }
         loader = EvidenceLoader(model: model, defaults: defaults)
         super.init()
     }
@@ -421,23 +425,32 @@ final class BoardController: NSObject, NSWindowDelegate {
         var chats: [(score: Int, order: Int, item: BoardPaletteItem)] = []
         for lane in all {
             for row in lane.rows {
-                let name = [row.session.title, assigned[row.id] ?? "", row.session.source.name].joined(separator: " ")
+                let name = [row.session.title, assigned[row.id] ?? "", row.session.source.name, row.session.detail,
+                            row.session.repository ?? ""].joined(separator: " ")
                 if let score = BoardAction.score(query, row.session.title) ?? BoardAction.score(query, name).map({ $0 + 4 }) {
                     chats.append((score, chats.count, .chat(row, column: lane.column)))
                 }
             }
         }
-        items += chats.sorted { ($0.score, $0.order) < ($1.score, $1.order) }.prefix(8).map(\.item)
+        items += chats.sorted { ($0.score, $0.order) < ($1.score, $1.order) }.map(\.item)
+        if board.palette?.query == query {
+            items += store.historyMatches(in: .board).map { .chat($0, column: nil) }
+        }
         return items
     }
 
     func runPalette(_ item: BoardPaletteItem, openChat: Bool = false) {
-        board.palette = nil
         switch item {
         case .action(let action, _):
+            board.palette = nil
             perform(action)
         case .chat(let row, let column):
-            if openChat { onOpen?(row.session); return }
+            guard let column, !openChat else {
+                onOpen?(row.session)
+                board.palette = nil
+                return
+            }
+            board.palette = nil
             board.hidden.remove(column)
             if !lanes.contains(where: { lane in lane.rows.contains { $0.id == row.id } }) {
                 board.filter = nil
@@ -768,7 +781,7 @@ struct BoardView: View {
         .overlay {
             if let palette = board.palette {
                 BoardPaletteView(palette: palette, items: controller.paletteItems(palette.query),
-                                 context: paletteContext, colors: colors,
+                                 context: paletteContext, colors: colors, searching: store.searchingHistory(in: .board),
                                  run: { controller.runPalette($0) }, close: { board.palette = nil })
             } else if board.showsHelp {
                 BoardHelpView(colors: colors, close: { board.showsHelp = false })
@@ -1163,6 +1176,7 @@ private struct BoardPaletteView: View {
     let items: [BoardPaletteItem]
     let context: String?
     let colors: OverlayColors
+    let searching: Bool
     let run: (BoardPaletteItem) -> Void
     let close: () -> Void
 
@@ -1203,7 +1217,7 @@ private struct BoardPaletteView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if items.isEmpty {
-                            Text("No commands or chats match.")
+                            Text(searching ? "Searching history…" : "No commands or chats match.")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(colors.tertiary)
                                 .padding(16)
@@ -1232,8 +1246,13 @@ private struct BoardPaletteView: View {
             }
             Rectangle().fill(colors.divider).frame(height: 1)
             HStack(spacing: 14) {
-                hint("↑↓", "Move"); hint("↵", "Run")
-                if items.indices.contains(palette.index), case .chat = items[palette.index] { hint("⌘↵", "Open in its app") }
+                hint("↑↓", "Move")
+                if items.indices.contains(palette.index), case .chat(_, nil) = items[palette.index] {
+                    hint("↵", "Open in its app")
+                } else {
+                    hint("↵", "Run")
+                    if items.indices.contains(palette.index), case .chat = items[palette.index] { hint("⌘↵", "Open in its app") }
+                }
                 Spacer()
                 hint("esc", "Close")
             }
@@ -1266,8 +1285,8 @@ private struct BoardPaletteView: View {
                 SourceAppIcon(source: row.session.source, size: 14)
                 Text(row.session.title).font(.system(size: 13)).foregroundStyle(colors.primary).lineLimit(1)
                 Spacer(minLength: 12)
-                GroupGlyph(group: column.group, colors: colors)
-                Text(column.title).font(.system(size: 11)).foregroundStyle(colors.secondary)
+                if let column { GroupGlyph(group: column.group, colors: colors) }
+                Text(column?.title ?? "History").font(.system(size: 11)).foregroundStyle(colors.secondary)
             }
         }
         .padding(.horizontal, 10)

@@ -287,7 +287,8 @@ struct BoardPalette: Equatable {
 /// A line in the palette: a command, or a chat to go to.
 enum BoardPaletteItem: Identifiable, Equatable {
     case action(BoardAction, title: String)
-    case chat(SessionRow, column: BoardColumn)
+    /// A history match has no card on the board. Return opens it in its app.
+    case chat(SessionRow, column: BoardColumn?)
 
     var id: String {
         switch self {
