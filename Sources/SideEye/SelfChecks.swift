@@ -3302,6 +3302,17 @@ enum SelfChecks {
             try? await Task.sleep(for: .milliseconds(100))
             precondition(cockpit.orderedRows.contains { $0.id == archived }, "Z should undo")
 
+            store.chatHistory = sampleHistory()
+            cockpit.sendTestKey("/", code: 44)
+            cockpit.sendTestKey("harbor", code: 4)
+            await waitForHistory(store, in: .cockpit)
+            precondition(cockpit.sectionTitles == ["History"] && cockpit.orderedRows.map(\.id) == ["harbor", "tide"])
+            precondition(cockpit.model.selectedID == "harbor" && cockpit.briefs.brief(for: "harbor") == nil)
+            if let previewDirectory { cockpit.render(to: previewDirectory.appendingPathComponent("cockpit-history.png")) }
+            cockpit.sendTestKey("\r", code: 36)
+            precondition(opened.last == "harbor")
+            cockpit.sendTestKey("\u{1b}", code: 53)
+            precondition(cockpit.orderedRows.count == fixtures.count && cockpit.model.selectedID != "harbor")
             cockpit.sendTestKey("\u{1b}", code: 53)
             precondition(!cockpit.isShowing, "Esc should close the cockpit")
             var reopenings: [Duration] = []

@@ -38,7 +38,10 @@ final class CockpitModel: ObservableObject {
     }
     @Published private(set) var grouping: CockpitGrouping
     /// Nil until / starts a search.
-    @Published var query: String?
+    @Published var query: String? {
+        didSet { if oldValue != query { onSearch?(query) } }
+    }
+    var onSearch: ((String?) -> Void)?
     /// The latest request, reply and pending action of each chat, read in the background.
     @Published private(set) var evidence: [String: (key: String, value: SessionEvidence)] = [:]
     /// Which part of the detail pane Space has scrolled to.
@@ -82,6 +85,20 @@ final class CockpitModel: ObservableObject {
          session.status.rawValue, session.stateSummary ?? ""].joined(separator: "|")
     }
 
+    // Keep history separate from project assignment and the current chats sent for briefs.
+    func sections(in store: SessionStore, projects: ProjectSorter) -> [CockpitSection] {
+        let rows = store.cockpitRows
+        let assigned = ProjectSorter.assign(rows.map(\.session), memory: projects.memory)
+        var sections = Self.sections(rows, grouping: grouping, query: query,
+                                     workingStart: store.workingStart, project: { assigned[$0.id] })
+        let history = store.historyMatches(in: .cockpit)
+        if !history.isEmpty {
+            sections.append(CockpitSection(id: "history", title: "History", counts: String(history.count),
+                                           lead: .quiet, rows: history))
+        }
+        return sections
+    }
+
     // MARK: Grouping
 
     /// How pressing a chat is: what needs you first, then unread replies, then work in progress.
@@ -102,7 +119,7 @@ final class CockpitModel: ObservableObject {
         let visible = terms.isEmpty ? rows : rows.filter { row in
             let session = row.session
             let text = [session.title, session.source.name, session.detail, session.stateSummary ?? "",
-                        row.statusLabel, project(session) ?? ""].joined(separator: " ").lowercased()
+                        row.statusLabel, project(session) ?? "", session.repository ?? ""].joined(separator: " ").lowercased()
             return terms.allSatisfy { text.contains($0) }
         }
         // Working chats keep the time their turn began, so they hold still while they report activity.
@@ -264,6 +281,7 @@ final class CockpitController {
         self.store = store
         self.defaults = defaults
         model = CockpitModel(defaults: defaults)
+        model.onSearch = { [weak store] in store?.searchHistory($0, in: .cockpit) }
         loader = EvidenceLoader(model: model, defaults: defaults)
         self.projects = projects ?? ProjectSorter.live(defaults: defaults)
         self.briefs = briefs ?? CodexBriefs(defaults: defaults)
@@ -302,10 +320,7 @@ final class CockpitController {
     var orderedRows: [SessionRow] { sections.flatMap(\.rows) }
 
     private var sections: [CockpitSection] {
-        let rows = store.cockpitRows
-        let assigned = ProjectSorter.assign(rows.map(\.session), memory: projects.memory)
-        return CockpitModel.sections(rows, grouping: model.grouping, query: model.query,
-                                     workingStart: store.workingStart, project: { assigned[$0.id] })
+        model.sections(in: store, projects: projects)
     }
 
     /// The groups as listed, for the checks.
@@ -351,9 +366,9 @@ final class CockpitController {
         panel.orderFrontRegardless()
         panel.makeKey()
 
-        rowsWatch = store.$rows.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.rowsChanged() }
-        }
+        let historyReady = store.$historyResults.map { $0[.cockpit]?.rows != nil }.removeDuplicates().dropFirst()
+        rowsWatch = store.$rows.dropFirst().map { _ in () }.merge(with: historyReady.map { _ in () })
+            .sink { [weak self] in DispatchQueue.main.async { self?.rowsChanged() } }
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -390,7 +405,7 @@ final class CockpitController {
 
     /// ⌃⌥A while the cockpit is open.
     func archiveSelection() {
-        if let row = selectedRow { onHide?(row.session) }
+        if let row = selectedRow, !row.isHistorical { onHide?(row.session) }
     }
 
     // MARK: Selection
@@ -399,7 +414,7 @@ final class CockpitController {
         model.selectedID = id
         briefs.focusID = id
         rememberIndex()
-        if let session = store.session(id: id) { requestEvidence(for: [session], first: true) }
+        if let row = selectedRow, !row.isHistorical { requestEvidence(for: [row.session], first: true) }
     }
 
     private func open(_ session: Session) {
@@ -434,10 +449,12 @@ final class CockpitController {
         guard isShowing else { return }
         let rows = orderedRows
         if !rows.contains(where: { $0.id == model.selectedID }) {
-            model.selectedID = rows.isEmpty ? nil : rows[min(selectedIndex, rows.count - 1)].id
+            // A delayed first result starts at the top, regardless of the row selected before typing.
+            let index = model.query == nil ? selectedIndex : 0
+            model.selectedID = rows.isEmpty ? nil : rows[min(index, rows.count - 1)].id
         }
         rememberIndex()
-        requestEvidence(for: rows.map(\.session).filter { !model.hasEvidence($0) })
+        requestEvidence(for: rows.filter { !$0.isHistorical && !model.hasEvidence($0.session) }.map(\.session))
     }
 
     // MARK: Evidence
@@ -495,7 +512,7 @@ final class CockpitController {
             case "w": close()
             case ",": close(); onShowSettings?()
             case "u":
-                if let row = selectedRow {
+                if let row = selectedRow, !row.isHistorical {
                     if row.needsReview { store.markRead(row.session) } else { store.markUnread(row.session) }
                 }
             case "f": startSearch()
@@ -514,7 +531,7 @@ final class CockpitController {
 
         if let query = model.query {
             switch code {
-            case 53: model.query = nil
+            case 53: model.query = nil; selectFirstMatchIfNeeded()
             case 36, 76: if let row = orderedRows.first(where: { $0.id == model.selectedID }) ?? orderedRows.first { open(row.session) }
             case 51, 117:
                 if flags.contains(.option) { model.query = SessionStore.droppingLastWord(from: query) }
@@ -633,10 +650,7 @@ struct CockpitView: View {
     private var colors: OverlayColors { OverlayColors(dark: colorScheme == .dark) }
 
     var body: some View {
-        let current = store.cockpitRows
-        let assigned = ProjectSorter.assign(current.map(\.session), memory: projects.memory)
-        let sections = CockpitModel.sections(current, grouping: model.grouping, query: model.query,
-                                             workingStart: store.workingStart, project: { assigned[$0.id] })
+        let sections = model.sections(in: store, projects: projects)
         let rows = sections.flatMap(\.rows)
         let selected = rows.first { $0.id == model.selectedID }
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -671,7 +685,7 @@ struct CockpitView: View {
             if let query = model.query {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(colors.secondary)
-                    Text(query.isEmpty ? "Search chats" : query)
+                    Text(query.isEmpty ? "Search all chats" : query)
                         .foregroundStyle(query.isEmpty ? colors.tertiary : colors.primary)
                     Rectangle().fill(colors.accent).frame(width: 1.5, height: 15)
                 }
@@ -750,7 +764,8 @@ struct CockpitView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if sections.isEmpty {
-                    Text(model.query == nil ? "No current chats." : "No chats match.")
+                    let empty = model.query == nil ? "No current chats." : "No chats match."
+                    Text(store.searchingHistory(in: .cockpit) ? "Searching history…" : empty)
                         .font(.system(size: 13))
                         .foregroundStyle(colors.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -770,7 +785,7 @@ struct CockpitView: View {
                                            // folder is called something else, like "api" under Acme.
                                            showsWorkspace: model.grouping != .project
                                                || ProjectSorter.key(row.session.workspace ?? "") != ProjectSorter.key(section.title),
-                                           showsStatus: model.grouping != .status,
+                                           showsStatus: !row.isHistorical && model.grouping != .status,
                                            headline: briefs.brief(for: row.id)?.headline,
                                            colors: colors, now: now)
                                     .onTapGesture { select(row.id) }
@@ -862,10 +877,10 @@ struct CockpitView: View {
     @ViewBuilder
     private func detail(_ row: SessionRow?, now: Date) -> some View {
         if let row {
-            CockpitDetail(row: row, evidence: model.evidence[row.id]?.value,
-                          loading: !model.hasEvidence(row.session),
+            CockpitDetail(row: row, evidence: row.isHistorical ? nil : model.evidence[row.id]?.value,
+                          loading: !row.isHistorical && !model.hasEvidence(row.session),
                           transcriptsOn: UserDefaults.standard.bool(forKey: SessionSummaryProvider.preferenceKey),
-                          brief: briefState(row.session),
+                          brief: row.isHistorical ? .off : briefState(row.session),
                           isFavorite: store.isPinned(row.id), page: model.detailPage,
                           colors: colors, now: now, open: { open(row.session) })
                 .id(row.id)
@@ -1085,6 +1100,7 @@ struct CockpitDetail: View {
     }
 
     private var emptyText: String {
+        if row.isHistorical { return "Open this chat in \(session.source.name) to read the conversation." }
         if loading { return "Reading the chat…" }
         if !transcriptsOn { return "Turn on summaries in Settings → General to see the latest request and reply here." }
         return "Nothing more to show for this chat yet."
