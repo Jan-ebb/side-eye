@@ -109,6 +109,7 @@ enum SelfChecks {
         checkLaterReturns(now: now)
         checkArchive(now: now)
         checkSearchFindsArchive(now: now)
+        checkCodexHistory()
         checkArchiveReturns(now: now)
         checkGrouping(now: now)
         checkPalette(now: now)
@@ -295,6 +296,10 @@ enum SelfChecks {
                      "Opt-in must identify heartbeat envelopes, standalone records and missing-item fallback")
         precondition(Set(included.map(\.id)) == manualIDs.union(automationIDs))
         precondition(Set(provider.scan().map(\.id)) == manualIDs, "Disabling automation runs must apply on the next scan")
+
+        precondition(Set(provider.history().map(\.id)) == manualIDs &&
+                     Set(provider.history(includeAutomationRuns: true).filter { $0.isAutomationRun == true }.map(\.id)) == automationIDs,
+                     "History must respect the same automation setting as live scans")
 
         let store = SessionStore(defaults: nil)
         store.ingest(hidden, now: now)
@@ -1951,7 +1956,7 @@ enum SelfChecks {
         (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * UInt64($0))) }
     }
 
-    private static func createFixtureDatabase(at url: URL, sql: String) {
+    static func createFixtureDatabase(at url: URL, sql: String) {
         var database: OpaquePointer?
         let result = sqlite3_open(url.path, &database)
         defer { sqlite3_close(database) }

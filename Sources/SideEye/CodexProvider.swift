@@ -29,7 +29,7 @@ final class CodexProvider: @unchecked Sendable {
             lastScan = []
             return []
         }
-        if let sessions = readSessions(state: state, now: now, includeAutomationRuns: includeAutomationRuns) {
+        if let sessions = readSessions(state: state, scope: .live, includeAutomationRuns: includeAutomationRuns, now: now) {
             let workingThreads = Set(sessions.filter { $0.status == .working }.map(threadID))
             runtime.update(workingThreads: workingThreads, now: now)
             lastScan = sessions.map { session in
@@ -47,6 +47,12 @@ final class CodexProvider: @unchecked Sendable {
         return lastScan
     }
 
+    /// Search includes old and archived threads without following them or changing the current scan.
+    func history(includeAutomationRuns: Bool = false) -> [Session] {
+        guard let state = database("state", current: 5) else { return [] }
+        return readSessions(state: state, scope: .history, includeAutomationRuns: includeAutomationRuns) ?? []
+    }
+
     func suspend() {
         runtime.update(workingThreads: [], now: Date())
         lastScan = []
@@ -56,7 +62,9 @@ final class CodexProvider: @unchecked Sendable {
         String(session.id.dropFirst("codex:".count))
     }
 
-    private func readSessions(state: URL, now: Date, includeAutomationRuns: Bool) -> [Session]? {
+    private enum Scope { case live, history }
+
+    private func readSessions(state: URL, scope: Scope, includeAutomationRuns: Bool, now: Date = Date()) -> [Session]? {
         guard let database = ReadOnlySQLite.open(state) else { return nil }
         defer { sqlite3_close(database) }
         sqlite3_busy_timeout(database, 30)
@@ -76,7 +84,7 @@ final class CodexProvider: @unchecked Sendable {
                                          as: "schedules", to: database)
         let standaloneRun = hasScheduleDatabase && canPrepare(
             "SELECT thread_id FROM schedules.automation_runs LIMIT 0", in: database
-        ) ? "EXISTS (SELECT 1 FROM schedules.automation_runs AS run WHERE run.thread_id = t.id)" : "0"
+        ) ? "COALESCE(t.id IN (SELECT thread_id FROM schedules.automation_runs), 0)" : "0"
         let hasHeartbeat = hasHistory && hasScheduleDatabase && canPrepare(
             "SELECT target_thread_id, kind, last_run_at FROM schedules.automations LIMIT 0", in: database
         )
@@ -114,23 +122,29 @@ final class CodexProvider: @unchecked Sendable {
             """ : scheduledStart
         let automationRun = "(\(standaloneRun) OR \(heartbeat))"
         let recency = columns.contains("recency_at_ms") ? "t.recency_at_ms" : "t.updated_at * 1000"
+        let activity = scope == .history ? "COALESCE(\(recency), t.updated_at * 1000)" : recency
         let name = columns.contains("name") ? "COALESCE(NULLIF(t.name, ''), t.title)" : "t.title"
         let source = columns.contains("thread_source")
             ? "AND (t.thread_source IS NULL OR t.thread_source IN ('user', 'chatgpt_handoff') OR \(standaloneRun))" : ""
         let attached = columns.contains("attached_thread_parent_id") ? "AND t.attached_thread_parent_id IS NULL" : ""
         let visible = columns.contains("preview") ? "AND t.preview <> ''" : "AND t.title <> ''"
-        let turn = hasHistory ? "turn.turn_id, turn.status, turn.started_at, turn.completed_at" : "NULL, NULL, NULL, NULL"
-        let historyJoin = hasHistory ? """
+        // Standalone CLI executions are not chats. Interactive CLI threads have the same deep link.
+        let interactive = scope == .history ? "t.source IN ('vscode', 'cli')" : "t.source = 'vscode'"
+        // In search the only reason to look up the latest turn is to distinguish scheduled
+        // heartbeats from manual follow-ups. Read state and completions belong to live rows.
+        let liveTurns = scope == .live && hasHistory
+        let turn = liveTurns ? "turn.turn_id, turn.status, turn.started_at, turn.completed_at" : "NULL, NULL, NULL, NULL"
+        let historyJoin = liveTurns || hasFirstItem || hasHeartbeat ? """
             LEFT JOIN history.thread_turns AS turn ON turn.thread_id = t.id AND turn.rollout_ordinal = (
                 SELECT rollout_ordinal FROM history.thread_turns
                 WHERE thread_id = t.id ORDER BY rollout_ordinal DESC LIMIT 1
             )
             """ : ""
-        let lastCompletion = hasHistory ? """
+        let lastCompletion = liveTurns ? """
             (SELECT MAX(completed_at) FROM history.thread_turns
              WHERE thread_id = t.id AND status = 'completed')
             """ : "NULL"
-        let hasReadReceipts = hasHistory && canPrepare(
+        let hasReadReceipts = liveTurns && canPrepare(
             "SELECT thread_id, first_unread_turn, last_published_turn FROM thread_read_receipts LIMIT 0",
             in: database
         )
@@ -140,29 +154,31 @@ final class CodexProvider: @unchecked Sendable {
             """ : "NULL"
         let receiptsJoin = hasReadReceipts
             ? "LEFT JOIN thread_read_receipts AS receipt ON receipt.thread_id = t.id" : ""
+        let recent = scope == .live ? "AND t.archived = 0 AND \(recency) >= ?" : ""
         let sql = """
-            SELECT t.id, \(name), t.cwd, \(recency), t.updated_at,
-                   \(turn), \(reviewed), \(lastCompletion), \(automationRun)
+            SELECT t.id, \(name), t.cwd, \(activity), t.updated_at,
+                   \(turn), \(reviewed), \(lastCompletion), \(includeAutomationRuns ? automationRun : "0")
             FROM threads AS t
             \(historyJoin)
             \(receiptsJoin)
-            WHERE t.archived = 0 AND (t.source = 'vscode' OR \(standaloneRun)) AND \(recency) >= ?
+            WHERE (\(interactive) OR \(standaloneRun)) \(recent)
                   \(source) \(attached) \(visible)
-                  AND (? OR NOT \(automationRun))
-            ORDER BY \(recency) DESC, t.id DESC
-            LIMIT 32
+                  \(includeAutomationRuns ? "" : "AND NOT \(automationRun)")
+            ORDER BY \(activity) DESC, t.id DESC
+            \(scope == .live ? "LIMIT 32" : "")
             """
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
               let statement else { return nil }
-        sqlite3_bind_int64(statement, 1, Int64(now.addingTimeInterval(-24 * 60 * 60).timeIntervalSince1970 * 1000))
-        sqlite3_bind_int(statement, 2, includeAutomationRuns ? 1 : 0)
+        if scope == .live {
+            sqlite3_bind_int64(statement, 1, Int64(now.addingTimeInterval(-24 * 60 * 60).timeIntervalSince1970 * 1000))
+        }
 
         var sessions: [Session] = []
         var step = sqlite3_step(statement)
         while step == SQLITE_ROW {
-            if let session = session(from: statement, now: now) {
+            if let session = session(from: statement, scope: scope, now: now) {
                 sessions.append(session)
             }
             step = sqlite3_step(statement)
@@ -170,7 +186,7 @@ final class CodexProvider: @unchecked Sendable {
         return step == SQLITE_DONE ? sessions : nil
     }
 
-    private func session(from row: OpaquePointer, now: Date) -> Session? {
+    private func session(from row: OpaquePointer, scope: Scope, now: Date) -> Session? {
         guard let id = text(row, 0), UUID(uuidString: id) != nil else { return nil }
         let recency = Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 3)) / 1000)
         let updated = Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 4)))
@@ -191,7 +207,7 @@ final class CodexProvider: @unchecked Sendable {
             status = .idle
             activityDate = completed ?? updated
         default:
-            status = .unknown
+            status = scope == .history ? .idle : .unknown
             activityDate = recency
         }
 
