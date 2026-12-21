@@ -2,6 +2,8 @@ import Foundation
 import SQLite3
 
 struct SessionEvidence: Sendable {
+    static let codexCompletion = "Codex reports that the latest turn completed."
+
     var latestRequest: String?
     var latestOutcome: String?
     var pendingAction: String?
@@ -64,7 +66,7 @@ struct SessionEvidenceReader: Sendable {
         switch metadata[0] {
         case "failed": evidence.activityContext = "Codex reports that the latest turn failed."
         case "interrupted": evidence.activityContext = "Codex reports that the latest turn was interrupted."
-        case "completed": evidence.activityContext = "Codex reports that the latest turn completed."
+        case "completed": evidence.activityContext = SessionEvidence.codexCompletion
         default: break
         }
         if let plan = metadata[1] {

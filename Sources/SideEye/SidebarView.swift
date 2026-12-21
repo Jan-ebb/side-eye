@@ -473,6 +473,7 @@ struct SidebarView: View {
     let open: (Session) -> Void
     let hide: (Session) -> Void
     let showMenu: () -> Void
+    var showBoard: () -> Void = {}
     var showSummarySettings: () -> Void = {}
     var installUpdate: () -> Void = {}
     let jump: () -> Void
@@ -628,6 +629,7 @@ struct SidebarView: View {
                 headerButton("Cancel search", icon: "xmark.circle") { store.setQuery(nil) }
             }
             if !jumping && !browsingArchive { summaryToggle }
+            if showsToolbar { boardButton }
             moreButton
         }
         .padding(.horizontal, browsingArchive && !store.isSearching && !jumping ? 9 : 13)
@@ -638,6 +640,7 @@ struct SidebarView: View {
             filters
             Spacer(minLength: 0)
             if store.filter != .usage { summaryToggle }
+            boardButton
             moreButton
         }
         .padding(.horizontal, 9)
@@ -746,6 +749,22 @@ struct SidebarView: View {
             store.setShowsAllSummaries(!expanded)
         }
         .accessibilityHint(store.isSearching ? "" : "Press D")
+    }
+
+    private var boardButton: some View {
+        Button(action: showBoard) {
+            Text("Board")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(colors.accent)
+                .padding(.horizontal, 7)
+                .frame(height: 23)
+                .background(colors.selection, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open Board (B)")
+        .accessibilityLabel("Open Board")
+        .accessibilityHint("Press B")
     }
 
     /// The three dots open a menu, and Quit is in it: Side Eye has no Dock icon to quit from.

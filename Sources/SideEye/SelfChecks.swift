@@ -2275,17 +2275,56 @@ enum SelfChecks {
     private static func checkBoard(now: Date) {
         let fixtures = cockpitFixtures(now: now)
         let rows = fixtures.map { SessionRow(session: $0, needsReview: $0.status == .ready && $0.id != "usage") }
-        let lanes = BoardController.lanes(rows)
+        let board = BoardController.layout(rows)
+        let lanes = board.lanes
         precondition(lanes.map(\.column) == BoardColumn.allCases, "Every column shows, empty or not")
-        precondition(lanes.map { $0.rows.map(\.id) } ==
-                     [["sync", "auth", "pill"], ["billing"], ["onboarding", "graph", "usage"], ["digest", "limits"]],
-                     "\(lanes.map { $0.rows.map(\.id) })")
-        precondition(BoardController.lanes([])[1].rows.isEmpty)
-        precondition(BoardCard.repeats("Claude is backfilling 90 days of mail in batches…",
-                                       "Claude is backfilling 90 days of mail in batches of 500."))
-        precondition(!BoardCard.repeats("Paused before the migration, waiting for your OK.",
-                                        "Rounding fix ready, migration waits for your OK"))
-        precondition(!BoardCard.repeats("Anything", nil))
+        precondition(lanes.map { Set($0.rows.map(\.id)) } ==
+                     [Set(["sync", "auth", "pill"]), ["billing"], ["onboarding", "graph", "usage"], ["digest", "limits"]])
+        precondition(lanes.flatMap(\.rows).count == rows.count && board.projects.first?.rows.first?.id == "billing")
+        precondition(BoardController.layout([]).lanes[1].rows.isEmpty)
+        let rocky = board.projects.first { $0.rows.contains { $0.id == "sync" } }
+        let scoped = BoardController.layout(rows, projectID: rocky?.id, query: "graph")
+        precondition(scoped.selectedProject == rocky && scoped.projects == board.projects,
+                     "Filtering must keep the project picker and its selected project stable")
+        precondition(scoped.lanes.flatMap(\.rows).map(\.id) == ["graph"])
+        precondition(BoardController.layout(rows, projectID: "missing").selectedProject == nil)
+        func card(_ title: String, status: SessionStatus = .ready, summary: String? = nil,
+                  brief: ChatBrief? = nil) -> BoardCardCopy {
+            let session = Session(id: "card", source: .codex, title: title, status: status, updatedAt: now,
+                                  route: .url("https://example.com"), stateSummary: summary)
+            return BoardCardCopy(row: SessionRow(session: session, needsReview: status == .ready), brief: brief)
+        }
+        for filler in ["Agent has finished turn.", "The agent has finished its turn.", "Nothing new since the last turn.",
+                       "Codex reports that the latest turn completed.", "Open the chat to review its latest update.",
+                       "Open the chat to respond to its pending request.", "Codex is working on “Invoice rounding”."] {
+            precondition(card("Invoice rounding", summary: filler).update == nil, "Card repeated a status: \(filler)")
+        }
+        var brief = ChatBrief(headline: "Waiting for approval of migration 0042", story: "", now: "",
+                              soWhat: "", basis: "", updated: now, topic: "Invoice rounding")
+        let decision = card("New chat", status: .needsInput, brief: brief)
+        precondition(decision.title == "Invoice rounding" && decision.update == brief.headline)
+        brief.topic = nil
+        brief.headline = "Invoice rounding"
+        brief.now = "The agent has finished its turn. All 12 invoice tests passed."
+        precondition(card("Invoice rounding", brief: brief).update == "All 12 invoice tests passed.")
+        let progress = "Claude is backfilling 90 days of mail in batches of 500."
+        brief.headline = String(progress.prefix(44))
+        precondition(card("Mail import", status: .working, summary: progress, brief: brief).update
+                     == "Backfilling 90 days of mail in batches of 500.")
+        let untitled = card("Untitled chat", summary: "Search handles archived threads")
+        precondition(untitled.title == "Search handles archived threads" && untitled.update == nil)
+        brief.topic = "Permission prompt"
+        brief.headline = "Approve the migration"
+        precondition(card("Approve the migration", status: .needsInput, brief: brief).update == brief.headline)
+        brief.headline = "The agent has finished its turn."
+        brief.now = "Codex reports that the latest turn completed."
+        precondition(card("Permission prompt", summary: "Approval recorded", brief: brief).update == "Approval recorded")
+        var current = rows.first { $0.id == "sync" }!.session
+        current.stateSummary = "Verifying the imported messages."
+        brief.headline = "Backfilling the first batch"
+        let live = BoardCardCopy(row: SessionRow(session: current, needsReview: false), brief: brief,
+                                 now: now.addingTimeInterval(CodexBriefs.workingInterval))
+        precondition(live.update == current.stateSummary, "Prefer current progress over an aging working brief")
 
         // Keys, as the board reads them.
         typealias Press = BoardAction.Press
@@ -2297,6 +2336,10 @@ enum SelfChecks {
         precondition(action(Press(code: 44, text: "?", shift: true)) == .help, "? should open the shortcuts")
         precondition(action(Press(code: 44, text: "/")) == .filter)
         precondition(action(Press(code: 21, text: "$", shift: true)) == .toggleIdle, "⇧4 goes by key, not symbol")
+        precondition(action(Press(code: 21, text: "4")) == .goIdle)
+        precondition(action(Press(code: 29, text: "0")) == .allProjects)
+        precondition(action(Press(code: 33, text: "[")) == .previousProject)
+        precondition(action(Press(code: 30, text: "]")) == .nextProject)
         precondition(action(Press(code: 40, text: "k", command: true)) == .palette)
         precondition(action(Press(code: 8, text: "C", command: true, shift: true)) == .copyBrief)
         precondition(action(Press(code: 0, text: "a", command: true)) == .markAll)
@@ -2352,6 +2395,13 @@ enum SelfChecks {
         precondition(CodexBriefRunner.parse(Data(answer.utf8))
                         == .answer(.init(headline: "Fixed it", story: "Long story", now: "Done", so_what: "Ship")),
                      "\(String(describing: CodexBriefRunner.parse(Data(answer.utf8))))")
+        let withTopic = #"{"type":"item.completed","item":{"type":"agent_message","text":"{\"topic\":\"Invoice  rounding\",\"headline\":\"12 tests passed\",\"story\":\"Rounded totals\",\"now\":\"\",\"so_what\":\"Check staging\"}"}}"#
+        precondition(CodexBriefRunner.parse(Data(withTopic.utf8))
+                     == .answer(.init(headline: "12 tests passed", story: "Rounded totals", now: "",
+                                      so_what: "Check staging", topic: "Invoice rounding")))
+        let legacy = #"{"chats":{"old":{"headline":"h","story":"s","now":"n","soWhat":"w","basis":"b","updated":0}}}"#
+        let saved = try! JSONDecoder().decode(BriefMemory.self, from: Data(legacy.utf8))
+        precondition(saved.chats["old"]?.headline == "h" && saved.chats["old"]?.topic == nil)
         precondition(CodexBriefRunner.parse(Data(#"{"type":"turn.started"}"#.utf8)) == nil)
         precondition(CodexBriefRunner.tidy("First part is here. Second part runs on and on.", 30) == "First part is here.")
         precondition(CodexBriefRunner.tidy("One long sentence with no end in sight", 20) == "One long sentence w…")
@@ -2368,11 +2418,15 @@ enum SelfChecks {
                                                  folder: URL(fileURLWithPath: "/f"), features: false).contains("--disable"))
 
         var evidence = SessionEvidence(latestRequest: "Fix the pill", latestOutcome: "Fixed")
+        evidence.activityContext = SessionEvidence.codexCompletion
         evidence.earlierRequests = ["Start the sidebar"]
         let request = BriefRequest(session: finished, evidence: evidence, previous: brief)
         for field in ["previous brief", "earlier requests, oldest first", "latest request", "latest reply", "side-eye"] {
             precondition(request.input.contains(field), field)
         }
+        precondition(!request.input.contains("live activity") && !request.input.contains("finished its turn"))
+        evidence.activityContext = "Codex reports that the latest turn failed."
+        precondition(BriefRequest(session: finished, evidence: evidence, previous: brief).input.contains("failed"))
     }
 
     private static func checkProjects(now: Date) {
@@ -3152,16 +3206,22 @@ enum SelfChecks {
             switch request.session.id {
             case "billing":
                 return .brief(.init(
-                    headline: "Rounding fix ready, migration waits for your OK",
+                    headline: "Awaiting approval for migration 0042",
                     story: "You asked Claude why EUR invoices with a discount came out a cent off. It found the amount was rounded twice, once per line item and again on the total, moved rounding to the total only, and wrote migration 0042 to recompute stored totals.",
                     now: "Claude is paused before running migration 0042 against the staging database.",
-                    so_what: "Approve the migration so staging totals get corrected; nothing ships to production until you do."))
+                    so_what: "Approve the staging migration to correct the totals.", topic: "Invoice rounding"))
             case "onboarding":
                 return .brief(.init(
-                    headline: "Shorter welcome copy in, two strings undecided",
+                    headline: "Two welcome messages still need a decision",
                     story: "Codex rewrote the onboarding screens with the shorter copy from the doc and kept the layout as it was.",
-                    now: "Finished; it left two strings for you to choose between.",
-                    so_what: "Pick the two open strings, then the copy pass is done."))
+                    now: "The agent has finished its turn.",
+                    so_what: "Choose the shorter or longer greeting for each screen.", topic: "Welcome screen copy"))
+            case "graph":
+                return .brief(.init(
+                    headline: "People and topics render, links still missing",
+                    story: "The graph lays out people and topics from the world model.",
+                    now: "The links between topics still need to be drawn.",
+                    so_what: "Check the layout before adding connections.", topic: "World model graph"))
             default:
                 let line = request.session.stateSummary ?? "Nothing new since the last turn."
                 return .brief(.init(headline: String(line.prefix(60)), story: line, now: line,
@@ -3243,7 +3303,7 @@ enum SelfChecks {
             for _ in 0..<40 where cockpit.briefs.brief(for: "billing") == nil || !cockpit.briefs.updating.isEmpty {
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            precondition(cockpit.briefs.brief(for: "billing")?.headline.hasPrefix("Rounding fix") == true,
+            precondition(cockpit.briefs.brief(for: "billing")?.headline.contains("migration 0042") == true,
                          "The selected chat should get a brief")
             precondition(cockpit.briefs.isCurrent(fixtures[0]), "The brief should be for the chat's latest turn")
             cockpit.model.store(SessionEvidence(
@@ -3349,13 +3409,23 @@ enum SelfChecks {
             precondition(board.isShowing && NSApp.activationPolicy() == .regular,
                          "The open board should give Side Eye a Dock icon")
             let lanes = board.lanes.map { $0.rows.map(\.id) }
-            precondition(lanes == [["sync", "auth", "pill"], ["billing"], ["onboarding", "graph", "usage"], ["digest", "limits"]],
-                         "Each chat should sit in its state's column, the latest first and read replies last: \(lanes)")
+            precondition(lanes.map(Set.init) == [Set(["sync", "auth", "pill"]), ["billing"], ["onboarding", "graph", "usage"], ["digest", "limits"]],
+                         "Each chat should sit in its state's column: \(lanes)")
             precondition(board.model.selectedID == "billing", "The board should open on what needs you")
             for _ in 0..<60 where board.briefs.brief(for: "billing") == nil || !board.briefs.updating.isEmpty {
                 try? await Task.sleep(for: .milliseconds(50))
             }
             precondition(board.briefs.brief(for: "billing") != nil, "The open board should brief its chats")
+            let billing = board.lanes[1].rows[0]
+            precondition(board.cardCopy(for: billing).title == "Invoice rounding")
+            precondition(board.paletteItems("migration 0042").contains { $0.id == "chat:billing" })
+            board.board.filter = "migration 0042"
+            precondition(board.visibleLanes.flatMap(\.rows).map(\.id) == ["billing"])
+            board.board.filter = nil
+            let stale = Session(id: billing.id, source: .claude, title: "Shipping", status: .working,
+                                updatedAt: Date(), route: billing.session.route, activityID: "new-turn")
+            let copy = board.cardCopy(for: SessionRow(session: stale, needsReview: false))
+            precondition(copy.title == stale.title && copy.update == nil, "Prior-turn briefs belong in detail only")
 
             board.sendTestKey("\u{f703}", code: 124)
             precondition(board.model.selectedID == "onboarding", "→ should reach the next column")
@@ -3363,23 +3433,25 @@ enum SelfChecks {
             precondition(board.model.selectedID == "graph", "↓ should move down the column")
             board.sendTestKey("\u{f702}", code: 123)
             precondition(board.model.selectedID == "billing", "← should keep about the same height")
+            let working = board.lanes[0].rows.map(\.id)
             board.sendTestKey("\u{f702}", code: 123)
-            precondition(board.model.selectedID == "sync", "← should reach the first column")
+            precondition(board.model.selectedID == working.first, "← should reach the first column")
             board.sendTestKey("\u{f702}", code: 123)
-            precondition(board.model.selectedID == "sync", "← should stop at the first column")
+            precondition(board.model.selectedID == working.first, "← should stop at the first column")
             board.sendTestKey("j", code: 38)
-            precondition(board.model.selectedID == "auth", "J should move down")
+            let second = working[1], third = working[2]
+            precondition(board.model.selectedID == second, "J should move down in project order")
 
             board.sendTestKey("\r", code: 36)
-            precondition(opened == ["auth"], "Return should open the selected chat: \(opened)")
+            precondition(opened == [second], "Return should open the selected chat: \(opened)")
             precondition(board.isShowing, "Opening a chat should leave the board open")
             board.sendTestKey("e", code: 14)
             try? await Task.sleep(for: .milliseconds(150))
-            precondition(!board.lanes[0].rows.contains { $0.id == "auth" }, "E should archive the selected chat")
-            precondition(board.model.selectedID == "pill", "Archiving should select the card that took its place")
+            precondition(!board.lanes[0].rows.contains { $0.id == second }, "E should archive the selected chat")
+            precondition(board.model.selectedID == third, "Archiving should select the card that took its place")
             board.sendTestKey("z", code: 6)
             try? await Task.sleep(for: .milliseconds(150))
-            precondition(board.lanes[0].rows.contains { $0.id == "auth" }, "Z should undo")
+            precondition(board.lanes[0].rows.contains { $0.id == second }, "Z should undo")
 
             // Keys that arrive through the app, as typing does: ⌘K reaches the board before the menus, ⌘W
             // the menus.
@@ -3397,10 +3469,11 @@ enum SelfChecks {
             }
 
             // X and ⇧↑ select; ⌘K, a few letters and Return archive the selection at once.
-            precondition(board.model.selectedID == "pill")
+            board.focus(board.lanes[0].rows[2].id)
+            let lastTwo = Set(board.lanes[0].rows.suffix(2).map(\.id))
             board.sendTestKey("x", code: 7)
             board.sendTestKey("\u{f700}", code: 126, flags: .shift)
-            precondition(board.board.marked == ["pill", "auth"] && board.model.selectedID == "auth",
+            precondition(board.board.marked == lastTwo && board.model.selectedID == board.lanes[0].rows[1].id,
                          "X and ⇧↑ should select: \(board.board.marked)")
             board.sendTestKey("k", code: 40, flags: .command)
             precondition(board.board.palette != nil, "⌘K should open the palette")
@@ -3413,7 +3486,7 @@ enum SelfChecks {
             if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-palette.png")) }
             board.sendTestKey("\r", code: 36)
             try? await Task.sleep(for: .milliseconds(150))
-            precondition(board.board.palette == nil && board.lanes[0].rows.map(\.id) == ["sync"] && board.board.marked.isEmpty,
+            precondition(board.board.palette == nil && board.lanes[0].rows.map(\.id) == Array(working.prefix(1)) && board.board.marked.isEmpty,
                          "Running Archive should archive both: \(board.lanes[0].rows.map(\.id))")
             board.sendTestKey("z", code: 6, flags: .command)
             try? await Task.sleep(for: .milliseconds(150))
@@ -3425,7 +3498,7 @@ enum SelfChecks {
                 board.sendTestKey(character, code: code)
             }
             let items = board.paletteItems("diges")
-            guard let chat = items.firstIndex(where: { if case .chat(let row, _) = $0 { return row.id == "digest" }; return false }) else {
+            guard let chat = items.firstIndex(where: { $0.id == "chat:digest" }) else {
                 preconditionFailure("The palette should find the digest chat: \(items.map(\.id))")
             }
             board.board.palette?.index = chat
@@ -3438,7 +3511,8 @@ enum SelfChecks {
             try? await Task.sleep(for: .milliseconds(150))
             if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-chord.png")) }
             board.sendTestKey("w", code: 13)
-            precondition(board.model.selectedID == "sync" && board.board.chord == nil, "G W should go to Working")
+            precondition(board.model.selectedID == board.lanes[0].rows.first?.id && board.board.chord == nil,
+                         "G W should go to Working")
             var walked: [String] = []
             for _ in 0..<4 {
                 board.sendTestKey("n", code: 45)
@@ -3456,13 +3530,33 @@ enum SelfChecks {
             precondition(board.board.filter == "rocky" && board.board.typing)
             precondition(Set(board.visibleLanes.flatMap(\.rows).map(\.id)) == ["sync", "graph", "limits"],
                          "\(board.visibleLanes.flatMap(\.rows).map(\.id))")
-            precondition(board.model.selectedID == "sync", "A filter should move the focus to a match")
+            precondition(board.model.selectedID == "graph", "A filter should move the focus to the most urgent match")
             board.sendTestKey("\r", code: 36)
             precondition(!board.board.typing && board.board.filter == "rocky")
             board.sendTestKey("j", code: 38)
-            precondition(board.model.selectedID == "sync", "J in a one-card column stays")
+            precondition(board.model.selectedID == "graph", "J in a one-card column stays")
             board.sendTestKey("\u{1b}", code: 53)
             precondition(board.board.filter == nil, "Esc should clear the filter first")
+
+            // Keyboard and palette change the project scope. All chat actions follow the cards on screen.
+            let allProjectIDs = board.layout.projects.map(\.id)
+            board.sendTestKey("]", code: 30)
+            precondition(board.board.projectID == allProjectIDs.first, "] should open the first project")
+            board.sendTestKey("[", code: 33)
+            precondition(board.board.projectID == nil, "[ should go back to All projects")
+            let rocky = board.paletteItems("rocky").first { if case .project(_, "Rocky") = $0 { return true }; return false }
+            guard let rocky else { preconditionFailure("⌘K should find the Rocky project") }
+            board.runPalette(rocky)
+            precondition(Set(board.visibleLanes.flatMap(\.rows).map(\.id)) == ["sync", "graph", "limits"])
+            board.sendTestKey("3", code: 20)
+            precondition(board.model.selectedID == "graph", "3 should jump to Review in the current project")
+            board.sendTestKey("a", code: 0, flags: .command)
+            precondition(Set(board.targets.map(\.id)) == ["sync", "graph", "limits"], "Select all should stay inside the project")
+            try? await Task.sleep(for: .milliseconds(200))
+            if let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("board-project.png")) }
+            board.sendTestKey("0", code: 29)
+            precondition(board.board.projectID == nil && board.board.marked.isEmpty && board.model.selectedID == "graph",
+                         "0 should show all projects, clear the bulk selection and keep the focused card")
 
             // ⇧4 hides Idle and shows it again; ⌘A selects every card on screen.
             board.sendTestKey("$", code: 21, flags: .shift)

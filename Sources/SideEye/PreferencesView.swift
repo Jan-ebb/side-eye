@@ -386,6 +386,8 @@ struct PreferencesView: View {
                 SettingsDivider()
                 shortcutRow("Open or close the cockpit", keys: ["⌃⌥C"], shortcut: .cockpit)
                 SettingsDivider()
+                shortcutRow("Open the board", keys: ["⌃⌥B"], shortcut: .board)
+                SettingsDivider()
                 shortcutRow("Open the command palette", keys: ["⌃⌥K"], shortcut: .palette)
                 SettingsDivider()
                 shortcutRow("Review the next chat", keys: ["⌃⌥↵"], shortcut: .next)

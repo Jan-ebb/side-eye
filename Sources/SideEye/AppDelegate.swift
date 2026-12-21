@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         overlay.onInstallUpdate = { [weak self] in self?.preferences.installUpdate() }
         overlay.onExpand = { [weak self] in self?.showCockpit(selecting: $0) }
+        overlay.onShowBoard = { [weak self] in self?.openBoard() }
         let cockpit = CockpitController(store: store, defaults: placementDefaults,
                                         projects: fixtureMode ? SelfChecks.sampleProjects() : nil,
                                         briefs: fixtureMode ? SelfChecks.sampleBriefs() : nil)
@@ -381,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch shortcut {
             case .overlay, .cockpit: cockpit.close(); return
             case .archive: cockpit.archiveSelection(); return
-            case .next: break
+            case .next, .board: break
             case .palette, .details, .jumpNumber: cockpit.close()
             default: cockpit.openRow(shortcut.rawValue); return
             }
@@ -389,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch shortcut {
         case .cockpit:
             showCockpit(selecting: overlay?.isShowing == true ? store.selectedID : nil)
+        case .board: openBoard()
         case .overlay: overlay?.toggleKeyboard()
         case .next:
             if store.numberEntry != nil { overlay?.openEnteredNumber() }

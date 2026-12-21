@@ -59,8 +59,21 @@ enum BoardColumn: Int, CaseIterable, Identifiable {
 
 struct BoardLane: Identifiable, Equatable {
     let column: BoardColumn
-    let rows: [SessionRow]
+    let projects: [BoardLaneProject]
     var id: Int { column.rawValue }
+    var rows: [SessionRow] { projects.flatMap(\.rows) }
+}
+
+struct BoardLaneProject: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let rows: [SessionRow]
+}
+
+struct BoardLayout {
+    let projects: [CockpitSection]
+    let selectedProject: CockpitSection?
+    let lanes: [BoardLane]
 }
 
 /// What the board shows besides the chats: the selection, the filter, the palette and the sheets. The
@@ -72,6 +85,8 @@ final class BoardModel: ObservableObject {
 
     /// Chats picked with X, ⇧↑↓, ⌘A or ⌘-click; the chat actions act on all of them.
     @Published var marked: Set<String> = []
+    /// Nil shows every project.
+    @Published var projectID: String?
     /// Nil until / starts a filter.
     @Published var filter: String?
     /// Whether keys type into the filter.
@@ -115,7 +130,7 @@ private final class BoardWindow: NSWindow {
     }
 }
 
-/// The board: every current chat as a card in a column for its state, in an ordinary window you can keep
+/// The board: every current chat grouped by project in a column for its state, in a window you can keep
 /// open, full screen if you like. Everything on it has a key: ⌘K finds any command by name and ? lists
 /// them all. While it is open Side Eye has a Dock icon and takes part in ⌘Tab, and it opens again at login
 /// if it was open when Side Eye quit.
@@ -134,6 +149,7 @@ final class BoardController: NSObject, NSWindowDelegate {
     private let remembersFrame: Bool
     private var window: BoardWindow?
     private var rowsWatch: AnyCancellable?
+    private var projectsWatch: AnyCancellable?
     private var briefWatch: AnyCancellable?
     private var chordTimeout: DispatchWorkItem?
     private var terminating = false
@@ -166,38 +182,76 @@ final class BoardController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    // MARK: Columns
+    // MARK: Projects and columns
 
-    /// The chats in each column, the most pressing first: unread replies before read ones, then the latest.
-    static func lanes(_ rows: [SessionRow], workingStart: (String) -> Date? = { _ in nil },
-                      project: (Session) -> String? = { $0.workspace }, query: String? = nil) -> [BoardLane] {
-        let sections = CockpitModel.sections(rows, grouping: .status, query: query,
-                                             workingStart: workingStart, project: project)
-        return BoardColumn.allCases.map { column in
-            BoardLane(column: column, rows: sections.first { $0.id == "status:\(column.group.rawValue)" }?.rows ?? [])
-        }
+    func cardCopy(for row: SessionRow) -> BoardCardCopy {
+        let current = briefs.isEnabled && briefs.isCurrent(row.session)
+        return BoardCardCopy(row: row, brief: current ? briefs.brief(for: row.id) : nil)
     }
 
-    /// Every column, filtered, hidden ones included.
-    var lanes: [BoardLane] {
+    /// Use the same project names, fallback groups, and urgency order as the cockpit. Filtering changes
+    /// the cards inside a project, so the order and counts in the project list stay steady while typing.
+    var layout: BoardLayout {
         let rows = store.cockpitRows
         let assigned = ProjectSorter.assign(rows.map(\.session), memory: projects.memory)
-        return Self.lanes(rows, workingStart: store.workingStart, project: { assigned[$0.id] }, query: board.filter)
+        return Self.layout(rows, projectID: board.projectID, query: board.filter,
+                           workingStart: store.workingStart, project: { assigned[$0.id] },
+                           cardText: { self.cardCopy(for: $0).searchText })
     }
+
+    static func layout(_ rows: [SessionRow], projectID: String? = nil, query: String? = nil,
+                       workingStart: (String) -> Date? = { _ in nil },
+                       project: (Session) -> String? = { $0.workspace },
+                       cardText: (SessionRow) -> String = { _ in "" }) -> BoardLayout {
+        let projects = CockpitModel.sections(rows, grouping: .project, query: nil,
+                                             workingStart: workingStart, project: project)
+        let selected = projects.first { $0.id == projectID }
+        let scope = selected.map { [$0] } ?? projects
+        let matches = query?.isEmpty == false
+            ? CockpitModel.sections(scope.flatMap(\.rows), grouping: .project, query: query,
+                                    workingStart: workingStart, project: project, extraText: cardText)
+            : scope
+        let rowsByProject = Dictionary(uniqueKeysWithValues: matches.map { ($0.id, $0.rows) })
+        let lanes = BoardColumn.allCases.map { column in
+            let groups = scope.compactMap { section -> BoardLaneProject? in
+                let rows = rowsByProject[section.id, default: []].filter { SessionGroup($0) == column.group }
+                guard !rows.isEmpty else { return nil }
+                return BoardLaneProject(id: section.id, title: section.title, rows: rows)
+            }
+            return BoardLane(column: column, projects: groups)
+        }
+        return BoardLayout(projects: projects, selectedProject: selected, lanes: lanes)
+    }
+
+    /// Every column in the current scope, including hidden ones.
+    var lanes: [BoardLane] { layout.lanes }
 
     /// The columns on screen.
     var visibleLanes: [BoardLane] { lanes.filter { !board.hidden.contains($0.column) } }
 
     var focusedRow: SessionRow? {
-        store.cockpitRows.first { $0.id == model.selectedID }
+        visibleLanes.lazy.flatMap(\.rows).first { $0.id == model.selectedID }
     }
 
     /// What the chat commands act on: the selected chats in board order, or else the one in focus.
     var targets: [SessionRow] {
-        guard !board.marked.isEmpty else { return focusedRow.map { [$0] } ?? [] }
-        let order = lanes.flatMap(\.rows).map(\.id)
-        return store.cockpitRows.filter { board.marked.contains($0.id) }
-            .sorted { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
+        let visible = visibleLanes.flatMap(\.rows)
+        return board.marked.isEmpty ? visible.filter { $0.id == model.selectedID }
+            : visible.filter { board.marked.contains($0.id) }
+    }
+
+    func selectProject(_ id: String?) {
+        guard id != board.projectID else { return }
+        board.projectID = id
+        board.marked.removeAll()
+        board.typing = false
+        if focusedRow == nil { focusFirst() }
+    }
+
+    private func stepProject(_ offset: Int) {
+        let ids: [String?] = [nil] + layout.projects.map { Optional($0.id) }
+        let current = ids.firstIndex(of: board.projectID) ?? 0
+        selectProject(ids[(current + offset + ids.count) % ids.count])
     }
 
     // MARK: Showing
@@ -212,14 +266,25 @@ final class BoardController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         defaults?.set(true, forKey: Self.openKey)
 
-        if model.selectedID == nil || focusedRow == nil {
-            let wanted = store.nextActionID
-            model.selectedID = store.cockpitRows.contains { $0.id == wanted } ? wanted : nil
+        if board.projectID != nil, layout.selectedProject == nil { selectProject(nil) }
+        if focusedRow == nil {
+            if let wanted = store.nextActionID, visibleLanes.contains(where: { $0.rows.contains { $0.id == wanted } }) {
+                model.selectedID = wanted
+            } else {
+                focusFirst()
+            }
         }
         rememberPlace()
         // Two seconds after the chats change, Codex briefs whatever has something new, and the chat in
         // focus is read again if it changed.
         rowsWatch = store.$rows.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.rowsChanged() }
+        }
+        // A brief can change the matches in an active filter even when the session itself is unchanged.
+        let filteredUpdates = briefs.$memory.dropFirst().filter { [weak self] _ in
+            self?.board.filter?.isEmpty == false
+        }.map { _ in () }
+        projectsWatch = projects.$memory.dropFirst().map { _ in () }.merge(with: filteredUpdates).sink { [weak self] _ in
             DispatchQueue.main.async { self?.rowsChanged() }
         }
         briefWatch = store.$rows.debounce(for: .seconds(2), scheduler: RunLoop.main).sink { [weak self] _ in
@@ -274,6 +339,7 @@ final class BoardController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         rowsWatch = nil
+        projectsWatch = nil
         briefWatch = nil
         loader.cancel()
         board.palette = nil
@@ -323,13 +389,7 @@ final class BoardController: NSObject, NSWindowDelegate {
     }
 
     private func rememberPlace() {
-        guard let id = model.selectedID else { focusPlace = nil; return }
-        for lane in lanes {
-            if let index = lane.rows.firstIndex(where: { $0.id == id }) {
-                focusPlace = (lane.column, index)
-                return
-            }
-        }
+        focusPlace = focusIndex.map { ($0.lanes[$0.column].column, $0.index) }
     }
 
     private func loadFocused() {
@@ -344,15 +404,18 @@ final class BoardController: NSObject, NSWindowDelegate {
 
     private func rowsChanged() {
         guard isShowing else { return }
-        let ids = Set(store.cockpitRows.map(\.id))
-        if !board.marked.isSubset(of: ids) { board.marked.formIntersection(ids) }
+        projects.sort(store.cockpitRows.map(\.session))
+        if board.projectID != nil, layout.selectedProject == nil { selectProject(nil) }
+        pruneMarks()
         if model.selectedID != nil, focusedRow == nil {
-            // The chat in focus was archived or moved to Later: the card that took its place has focus.
-            if let place = focusPlace, let lane = lanes.first(where: { $0.column == place.column }), !lane.rows.isEmpty {
-                model.selectedID = lane.rows[min(place.index, lane.rows.count - 1)].id
+            // Pick the card that took its place when possible, otherwise the most urgent visible card.
+            if let place = focusPlace, let lane = visibleLanes.first(where: { $0.column == place.column }),
+               !lane.rows.isEmpty {
+                focus(lane.rows[min(place.index, lane.rows.count - 1)].id)
             } else {
-                model.selectedID = nil
+                focusFirst()
             }
+            return
         }
         rememberPlace()
         loadFocused()
@@ -368,7 +431,13 @@ final class BoardController: NSObject, NSWindowDelegate {
     }
 
     private func focusFirst() {
-        if let first = visibleLanes.first(where: { !$0.rows.isEmpty }) { focus(first.rows[0].id) }
+        let rows = visibleLanes.flatMap(\.rows)
+        focus(rows.min { CockpitModel.rank($0) < CockpitModel.rank($1) }?.id)
+    }
+
+    private func pruneMarks() {
+        let ids = Set(visibleLanes.flatMap(\.rows).map(\.id))
+        if !board.marked.isSubset(of: ids) { board.marked.formIntersection(ids) }
     }
 
     /// ↑↓ within a column, ←→ to the next column that has cards, keeping about the same height.
@@ -389,8 +458,7 @@ final class BoardController: NSObject, NSWindowDelegate {
     // MARK: Commands
 
     /// The palette's name for a command, which says what it will act on.
-    func paletteTitle(_ action: BoardAction) -> String {
-        let count = targets.count
+    private func paletteTitle(_ action: BoardAction, count: Int) -> String {
         let many = count > 1
         switch action {
         case .archive: return many ? "Archive \(count) chats" : "Archive"
@@ -406,35 +474,43 @@ final class BoardController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// The palette's lines for its query: commands that fit, then chats that do.
+    /// The palette searches all projects and chats even while the board is narrowed to a project.
     func paletteItems(_ query: String) -> [BoardPaletteItem] {
-        let hasChat = !targets.isEmpty
+        let count = targets.count
         var commands: [(score: Int, order: Int, item: BoardPaletteItem)] = []
-        for (order, action) in BoardAction.allCases.enumerated() where action.inPalette && (hasChat || !action.needsChat) {
+        for (order, action) in BoardAction.allCases.enumerated() where action.inPalette && (count > 0 || !action.needsChat) {
             if action == .rebrief && !briefs.isEnabled { continue }
-            let title = paletteTitle(action)
+            let title = paletteTitle(action, count: count)
             if let score = BoardAction.score(query, title) {
                 commands.append((score, order, .action(action, title: title)))
             }
         }
         var items = commands.sorted { ($0.score, $0.order) < ($1.score, $1.order) }.map(\.item)
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return items }
-        let rows = store.cockpitRows
-        let assigned = ProjectSorter.assign(rows.map(\.session), memory: projects.memory)
-        let all = Self.lanes(rows, workingStart: store.workingStart, project: { assigned[$0.id] })
+        let projects = layout.projects
+        let scopes = projects.enumerated().compactMap { index, section -> (Int, Int, BoardPaletteItem)? in
+            guard let score = BoardAction.score(query, section.title) else { return nil }
+            return (score, index, .project(id: section.id, title: section.title))
+        }
+        items += scopes.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { $0.2 }
         var chats: [(score: Int, order: Int, item: BoardPaletteItem)] = []
-        for lane in all {
-            for row in lane.rows {
-                let name = [row.session.title, assigned[row.id] ?? "", row.session.source.name, row.session.detail,
+        for project in projects {
+            for row in project.rows {
+                let copy = cardCopy(for: row)
+                let name = [row.session.title, project.title, row.session.source.name, row.session.detail,
                             row.session.repository ?? ""].joined(separator: " ")
-                if let score = BoardAction.score(query, row.session.title) ?? BoardAction.score(query, name).map({ $0 + 4 }) {
-                    chats.append((score, chats.count, .chat(row, column: lane.column)))
+                // Fuzzy matching the whole update picks up unrelated chats before exact history hits.
+                let titleScore = BoardAction.score(query, copy.title) ?? BoardAction.score(query, row.session.title)
+                let updateScore = copy.update?.localizedCaseInsensitiveContains(query) == true ? 4 : nil
+                if let score = titleScore ?? updateScore ?? BoardAction.score(query, name).map({ $0 + 4 }) {
+                    let item = BoardPaletteItem.chat(row, column: BoardColumn(SessionGroup(row)), title: copy.title)
+                    chats.append((score, chats.count, item))
                 }
             }
         }
         items += chats.sorted { ($0.score, $0.order) < ($1.score, $1.order) }.map(\.item)
         if board.palette?.query == query {
-            items += store.historyMatches(in: .board).map { .chat($0, column: nil) }
+            items += store.historyMatches(in: .board).map { .chat($0, column: nil, title: $0.session.title) }
         }
         return items
     }
@@ -444,13 +520,20 @@ final class BoardController: NSObject, NSWindowDelegate {
         case .action(let action, _):
             board.palette = nil
             perform(action)
-        case .chat(let row, let column):
+        case .project(let id, _):
+            board.palette = nil
+            selectProject(id)
+        case .chat(let row, let column, _):
             guard let column, !openChat else {
                 onOpen?(row.session)
                 board.palette = nil
                 return
             }
             board.palette = nil
+            let selected = layout.selectedProject
+            if let selected, !selected.rows.contains(where: { $0.id == row.id }) {
+                selectProject(layout.projects.first { $0.rows.contains { $0.id == row.id } }?.id)
+            }
             board.hidden.remove(column)
             if !lanes.contains(where: { lane in lane.rows.contains { $0.id == row.id } }) {
                 board.filter = nil
@@ -472,10 +555,14 @@ final class BoardController: NSObject, NSWindowDelegate {
             let rows = lanes[column].rows
             focus((action == .columnTop ? rows.first : rows.last)?.id)
         case .nextAttention: nextAttention()
+        case .previousProject: stepProject(-1)
+        case .nextProject: stepProject(1)
+        case .allProjects: selectProject(nil)
         case .goWorking, .goNeedsYou, .goReview, .goIdle:
             guard let column = action.column else { return }
             board.hidden.remove(column)
-            if let first = lanes.first(where: { $0.column == column })?.rows.first {
+            let cards = lanes.first { $0.column == column }?.rows ?? []
+            if let first = column == .review ? (cards.first(where: \.needsReview) ?? cards.first) : cards.first {
                 focus(first.id)
             } else {
                 onReport?("No chats in \(column.title)")
@@ -570,10 +657,8 @@ final class BoardController: NSObject, NSWindowDelegate {
             return
         }
         board.hidden.insert(column)
-        if let id = model.selectedID, lanes.first(where: { $0.column == column })?.rows.contains(where: { $0.id == id }) == true {
-            focus(nil)
-            focusFirst()
-        }
+        pruneMarks()
+        if model.selectedID != nil, focusedRow == nil { focusFirst() }
         onReport?("Hid \(column.title). ⇧\(column.rawValue + 1) shows it again")
     }
 
@@ -590,7 +675,9 @@ final class BoardController: NSObject, NSWindowDelegate {
     private func briefText(_ row: SessionRow) -> String {
         var lines = ["\(row.session.title) (\(row.session.source.name), \(row.statusLabel))"]
         if briefs.isEnabled, let brief = briefs.brief(for: row.id) {
-            lines += [brief.headline, "Story: \(brief.story)", "Now: \(brief.now)", "So what: \(brief.soWhat)"]
+            lines += [brief.headline, "Story: \(brief.story)"]
+            if !brief.now.isEmpty { lines.append("Now: \(brief.now)") }
+            lines.append("So what: \(brief.soWhat)")
         } else if let summary = row.session.stateSummary {
             lines.append(summary)
         }
@@ -664,6 +751,7 @@ final class BoardController: NSObject, NSWindowDelegate {
                   text.unicodeScalars.allSatisfy({ Self.typed.contains($0) }) else { return true }
             board.filter = String((query + text).prefix(80))
         }
+        pruneMarks()
         if focusIndex == nil, board.filter != nil { focusFirst() }
         return true
     }
@@ -746,36 +834,41 @@ struct BoardView: View {
     private var colors: OverlayColors { OverlayColors(dark: colorScheme == .dark) }
 
     var body: some View {
-        let current = store.cockpitRows
-        let assigned = ProjectSorter.assign(current.map(\.session), memory: projects.memory)
-        let lanes = BoardController.lanes(current, workingStart: store.workingStart, project: { assigned[$0.id] },
-                                          query: board.filter)
-        let visible = lanes.filter { !board.hidden.contains($0.column) }
-        let focused = current.first { $0.id == model.selectedID }
+        let layout = controller.layout
+        let visible = layout.lanes.filter { !board.hidden.contains($0.column) }
+        let rows = visible.flatMap(\.rows)
+        let focused = rows.first { $0.id == model.selectedID }
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(spacing: 0) {
-                topBar(shown: visible.reduce(0) { $0 + $1.rows.count })
+                topBar(shown: rows.count)
                 Rectangle().fill(colors.divider).frame(height: 1)
-                HStack(spacing: 0) {
-                    columns(visible, project: { assigned[$0.id] }, now: context.date)
-                        .background(colors.surface)
-                        .onTapGesture { controller.focus(nil) }
-                    if board.peek, let focused {
+                GeometryReader { geometry in
+                    HStack(spacing: 0) {
+                        projectList(layout)
+                            .frame(width: geometry.size.width < 1050 ? 152 : 164)
                         Rectangle().fill(colors.divider).frame(width: 1)
-                        CockpitDetail(row: focused, evidence: model.evidence[focused.id]?.value,
-                                      loading: !model.hasEvidence(focused.session),
-                                      transcriptsOn: UserDefaults.standard.bool(forKey: SessionSummaryProvider.preferenceKey),
-                                      brief: briefState(focused.session),
-                                      isFavorite: store.isPinned(focused.id), page: model.detailPage,
-                                      colors: colors, now: context.date, open: { controller.perform(.open) })
-                            .id(focused.id)
-                            .frame(width: 440)
-                            .frame(maxHeight: .infinity)
-                            .background(colors.surface)
+                        columns(visible, showsProjectNames: layout.selectedProject == nil, now: context.date)
+                            .background(colors.dark ? colors.surface : Color(white: 0.974))
+                            .onTapGesture { controller.focus(nil) }
+                        if board.peek, let focused {
+                            Rectangle().fill(colors.divider).frame(width: 1)
+                            CockpitDetail(row: focused, evidence: model.evidence[focused.id]?.value,
+                                          loading: !model.hasEvidence(focused.session),
+                                          transcriptsOn: UserDefaults.standard.bool(forKey: SessionSummaryProvider.preferenceKey),
+                                          brief: briefState(focused.session),
+                                          isFavorite: store.isPinned(focused.id), page: model.detailPage,
+                                          colors: colors, now: context.date, open: { controller.perform(.open) })
+                                .id(focused.id)
+                                .frame(width: min(380, max(280, geometry.size.width * 0.24)))
+                                .frame(maxHeight: .infinity)
+                                .background(colors.surface)
+                        }
                     }
+                    .overlay(alignment: .bottom) { bottomStack.padding(.bottom, 12) }
                 }
+                Rectangle().fill(colors.divider).frame(height: 1)
+                keyBar
             }
-            .overlay(alignment: .bottom) { bottomStack.padding(.bottom, 18) }
         }
         .background(colors.surface)
         .overlay {
@@ -792,7 +885,7 @@ struct BoardView: View {
     private var paletteContext: String? {
         let targets = controller.targets
         if targets.count > 1 { return "\(targets.count) chats" }
-        return targets.first?.session.title
+        return targets.first.map { controller.cardCopy(for: $0).title }
     }
 
     // MARK: Top bar
@@ -832,7 +925,6 @@ struct BoardView: View {
                 .help(names.map { "⇧\($0.rawValue + 1) shows \($0.title)" }.joined(separator: " · "))
             }
             Spacer(minLength: 8)
-            tally
             barButton("Commands", key: "⌘K", help: "Command palette (⌘K)") { controller.perform(.palette) }
             barButton("Shortcuts", key: "?", help: "Keyboard shortcuts (?)") { controller.perform(.help) }
         }
@@ -854,62 +946,130 @@ struct BoardView: View {
         .help(help)
     }
 
-    private var tally: some View {
-        let rows = store.cockpitRows
-        let needs = rows.filter { $0.session.status == .needsInput }.count
-        let review = rows.filter { $0.session.status == .ready && $0.needsReview }.count
-        let working = rows.filter { $0.session.status == .working }.count
-        return HStack(spacing: 12) {
-            tallyItem(.needsInput, needs, "needs you")
-            tallyItem(.finished, review, "to review")
-            tallyItem(.working, working, "working")
+    private var keyBar: some View {
+        HStack(spacing: 18) {
+            hint("←↑↓→", "Move")
+            hint("N", "Next attention")
+            hint("↵", "Open chat")
+            Spacer(minLength: 0)
+            barButton(board.peek ? "Hide detail" : "Show detail", key: "Space", help: "Toggle chat detail (Space)") {
+                controller.perform(.peek)
+            }
         }
-        .padding(.trailing, 6)
+        .padding(.horizontal, 16)
+        .frame(height: 36)
     }
 
-    private func tallyItem(_ group: SessionGroup, _ count: Int, _ label: String) -> some View {
-        HStack(spacing: 5) {
-            GroupGlyph(group: group, colors: colors)
-            Text("\(count) \(label)")
-                .font(.system(size: 12, weight: count > 0 ? .medium : .regular).monospacedDigit())
-                .foregroundStyle(count > 0 ? GroupGlyph.tint(group, colors) : colors.tertiary)
+    private func projectList(_ layout: BoardLayout) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Projects")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(colors.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                KeyCap(key: "[", colors: colors)
+                KeyCap(key: "]", colors: colors)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .help("Use [ and ] to switch projects")
+            projectButton(nil, selected: layout.selectedProject == nil,
+                          count: layout.projects.reduce(0) { $0 + $1.rows.count })
+                .padding(.horizontal, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(layout.projects) { project in
+                            projectButton(project, selected: layout.selectedProject?.id == project.id,
+                                          count: project.rows.count)
+                                .id(project.id)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+                .onChange(of: layout.selectedProject?.id, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
+            }
         }
-        .opacity(count > 0 ? 1 : 0.6)
-        .fixedSize()
+        .padding(.top, 5)
+        .background(colors.inset)
+    }
+
+    private func projectButton(_ project: CockpitSection?, selected: Bool, count: Int) -> some View {
+        Button { controller.selectProject(project?.id) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    if let project {
+                        GroupGlyph(group: project.lead, colors: colors)
+                    }
+                    Text(project?.title ?? "All projects")
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? colors.accent : colors.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("\(count)").font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(colors.secondary)
+                    if project == nil { KeyCap(key: "0", colors: colors) }
+                }
+                if let counts = project?.counts, !counts.isEmpty {
+                    Text(counts)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(colors.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(minHeight: 30)
+            .background(selected ? colors.selection : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(project?.title ?? "All projects")
+        .accessibilityValue([count == 1 ? "1 chat" : "\(count) chats", project?.counts].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(project.map { $0.isFallback ? "\($0.title) chats without a project" : $0.title } ?? "Show all projects (0)")
     }
 
     // MARK: Columns
 
-    /// The columns share the width down to 250 points each; past that they scroll sideways, keeping the
+    /// The columns share the width down to 190 points each; past that they scroll sideways, keeping the
     /// one in focus in view.
-    private func columns(_ lanes: [BoardLane], project: @escaping (Session) -> String?, now: Date) -> some View {
-        GeometryReader { geometry in
+    private func columns(_ lanes: [BoardLane], showsProjectNames: Bool, now: Date) -> some View {
+        let focusedColumn = lanes.first { $0.rows.contains { $0.id == model.selectedID } }?.column
+        return GeometryReader { geometry in
             let count = CGFloat(max(1, lanes.count))
             let room = geometry.size.width - 28 - 12 * (count - 1)
-            let width = max(250, room / count)
+            let width = max(190, room / count)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: width * count > room + 1) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(lanes) { lane in
-                            column(lane, project: project, now: now)
+                            column(lane, showsProjectNames: showsProjectNames, now: now)
                                 .frame(width: width)
-                                .id("column-\(lane.column.rawValue)")
+                                .id(lane.column)
                         }
                     }
                     .padding(14)
                     .frame(height: geometry.size.height)
                 }
-                .onChange(of: model.selectedID) { _, id in
-                    guard let id, let lane = lanes.first(where: { lane in lane.rows.contains { $0.id == id } }) else { return }
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("column-\(lane.column.rawValue)") }
+                .onChange(of: focusedColumn, initial: true) { _, column in
+                    if let column { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(column) } }
                 }
             }
         }
     }
 
-    private func column(_ lane: BoardLane, project: @escaping (Session) -> String?, now: Date) -> some View {
+    private func column(_ lane: BoardLane, showsProjectNames: Bool, now: Date) -> some View {
         let tint = GroupGlyph.tint(lane.column.group, colors)
         let unread = lane.column == .review ? lane.rows.filter(\.needsReview).count : lane.rows.count
+        let selection = lane.projects.first { $0.rows.contains { $0.id == model.selectedID } }.flatMap { project in
+            model.selectedID.map { project.id + "/" + $0 }
+        }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 GroupGlyph(group: lane.column.group, colors: colors)
@@ -925,13 +1085,19 @@ struct BoardView: View {
                         .foregroundStyle(colors.tertiary)
                 }
                 Spacer(minLength: 0)
+                Button { controller.perform(lane.column.goAction) } label: {
+                    KeyCap(key: lane.column.goAction.keys[0][0], colors: colors)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(lane.column.goAction.title)
+                .help("\(lane.column.goAction.title) (\(lane.column.goAction.keys[0][0]))")
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 4)
             .frame(height: 38)
-            .help("G then \(lane.column.goAction.keys[0][1]) goes here · ⇧\(lane.column.rawValue + 1) hides it")
+            .help("⇧\(lane.column.rawValue + 1) hides \(lane.column.title)")
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 7) {
                         if lane.rows.isEmpty {
                             Text(board.filter == nil ? lane.column.emptyText : "No matches.")
                                 .font(.system(size: 12))
@@ -940,30 +1106,38 @@ struct BoardView: View {
                                 .padding(.horizontal, 4)
                                 .padding(.top, 4)
                         }
-                        ForEach(lane.rows) { row in
-                            card(row, project: project(row.session), now: now)
-                                .id(row.id)
+                        ForEach(lane.projects) { project in
+                            if showsProjectNames {
+                                Text(project.title)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(colors.secondary)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 4)
+                                    .padding(.top, project.id == lane.projects.first?.id ? 3 : 10)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            ForEach(project.rows) { row in
+                                card(row, now: now)
+                                    .id(project.id + "/" + row.id)
+                            }
                         }
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 2)
                     .padding(.bottom, 10)
                 }
-                .onChange(of: model.selectedID) { _, id in
-                    guard let id, lane.rows.contains(where: { $0.id == id }) else { return }
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id, anchor: nil) }
+                .onChange(of: selection, initial: true) { _, id in
+                    if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(colors.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func card(_ row: SessionRow, project: String?, now: Date) -> some View {
-        let brief = briefs.isEnabled ? briefs.brief(for: row.id) : nil
-        return BoardCard(row: row, project: project, brief: brief,
-                         updating: briefs.isEnabled && briefs.updating.contains(row.id),
-                         focused: row.id == model.selectedID, marked: board.marked.contains(row.id),
-                         colors: colors, now: now)
+    private func card(_ row: SessionRow, now: Date) -> some View {
+        BoardCard(row: row, copy: controller.cardCopy(for: row),
+                  focused: row.id == model.selectedID, marked: board.marked.contains(row.id),
+                  colors: colors, now: now)
             .onTapGesture(count: 2) { controller.onOpen?(row.session) }
             .onTapGesture {
                 let flags = NSEvent.modifierFlags
@@ -991,7 +1165,7 @@ struct BoardView: View {
                     Text("then").font(.system(size: 11)).foregroundStyle(colors.tertiary)
                     ForEach(BoardColumn.allCases) { column in
                         HStack(spacing: 5) {
-                            KeyCap(key: column.goAction.keys[0][1], colors: colors, prominent: true)
+                            KeyCap(key: column.goAction.keys[1][1], colors: colors, prominent: true)
                             Text(column.title).font(.system(size: 12)).foregroundStyle(colors.primary)
                         }
                     }
@@ -1038,115 +1212,86 @@ struct BoardView: View {
     }
 }
 
-/// One chat on the board: where it is, what it is, and what is happening in it now.
+/// The column supplies the status. Each card adds the conversation subject and one concrete update.
 struct BoardCard: View {
     let row: SessionRow
-    let project: String?
-    let brief: ChatBrief?
-    let updating: Bool
+    let copy: BoardCardCopy
     let focused: Bool
     let marked: Bool
     let colors: OverlayColors
     let now: Date
 
-    private var session: Session { row.session }
-
-    /// The Codex brief's line when there is one that says more than the title, else the local summary.
-    private var summary: String? {
-        if let headline = brief?.headline, ProjectSorter.key(headline) != ProjectSorter.key(session.title) {
-            return headline
-        }
-        return session.stateSummary
-    }
+    @State private var hovered = false
 
     var body: some View {
-        let quiet = CockpitModel.rank(row) >= 3
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                if marked {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(colors.accent)
-                } else {
-                    SourceAppIcon(source: session.source, size: 13)
-                }
-                Text(project ?? session.source.name)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if row.needsReview {
-                    Circle().fill(colors.accent).frame(width: 6, height: 6)
-                }
-                if let timestamp = row.timestamp {
-                    RowTimestamp(date: timestamp, now: now, colors: colors)
-                }
-            }
-            Text(session.title)
-                .font(.system(size: 13, weight: row.needsReview || session.status == .needsInput ? .semibold : .medium))
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        VStack(alignment: .leading, spacing: 5) {
+            Text(copy.title)
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.primary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-            if let summary {
-                Text(summary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let update = copy.update {
+                Text(update)
                     .font(.system(size: 12))
-                    .foregroundStyle(colors.body)
-                    .lineSpacing(1.5)
+                    .foregroundStyle(row.session.status == .needsInput ? colors.input : colors.secondary)
+                    .lineSpacing(1)
                     .lineLimit(3)
-                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let now = brief?.now, !now.isEmpty, !quiet, !Self.repeats(now, summary) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("NOW")
-                        .font(.system(size: 9, weight: .semibold))
-                        .tracking(0.5)
-                        .foregroundStyle(GroupGlyph.tint(SessionGroup(row), colors))
-                    Text(now)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(colors.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                }
-            }
-            if updating {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.small).scaleEffect(0.5).frame(width: 10, height: 10)
-                    Text("Codex is updating the brief…")
-                }
-                .font(.system(size: 10.5))
-                .foregroundStyle(colors.tertiary)
+            metadata.padding(.top, 4)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .background {
+            shape.fill(colors.dark ? colors.inset : Color.white)
+                .shadow(color: .black.opacity(colors.dark ? 0.14 : 0.045), radius: 1, y: 1)
+            if marked || focused {
+                shape.fill(colors.accent.opacity(marked ? 0.10 : 0.045))
             }
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(border, lineWidth: focused ? 1.5 : 1)
+            shape.strokeBorder(border, lineWidth: focused ? 1.5 : 1)
         }
-        .opacity(quiet && !focused && !marked ? 0.78 : 1)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .contentShape(shape)
+        .onHover { hovered = $0 }
+        .help([row.session.title, copy.update, row.stateTitle, row.session.source.name, row.timestampDescription]
+            .compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(copy.title)
+        .accessibilityValue([row.stateTitle, copy.update, row.session.source.name, row.timestampDescription,
+                              marked ? "Marked" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(focused || marked ? .isSelected : [])
     }
 
-    /// A NOW line that opens the way the summary does says nothing new.
-    static func repeats(_ now: String, _ summary: String?) -> Bool {
-        guard let summary else { return false }
-        let a = ProjectSorter.key(now), b = ProjectSorter.key(summary)
-        let length = min(a.count, b.count, 40)
-        return length > 0 && a.prefix(length) == b.prefix(length)
-    }
-
-    private var background: Color {
-        if marked { return colors.accent.opacity(0.12) }
-        return focused ? colors.selection : colors.surface
+    private var metadata: some View {
+        HStack(spacing: 6) {
+            SourceAppIcon(source: row.session.source, size: 13)
+            if row.session.status == .unknown || row.isStale {
+                Text(row.stateTitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(colors.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if marked {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(colors.accent)
+            } else if (row.session.status == .ready && row.needsReview) || row.showsUnreadDot {
+                Circle().fill(colors.accent).frame(width: 5, height: 5)
+            }
+            if let timestamp = row.timestamp {
+                RowTimestamp(date: timestamp, now: now, colors: colors)
+            }
+        }
     }
 
     private var border: Color {
         if focused { return colors.accent }
-        if marked { return colors.accent.opacity(0.45) }
-        if session.status == .needsInput { return colors.input.opacity(0.55) }
+        if marked { return colors.accent.opacity(0.55) }
+        if hovered { return colors.secondary.opacity(0.45) }
         return colors.divider
     }
 }
@@ -1204,7 +1349,7 @@ private struct BoardPaletteView: View {
             }
             HStack(spacing: 8) {
                 Image(systemName: "command").foregroundStyle(colors.secondary)
-                Text(palette.query.isEmpty ? "Type a command or a chat…" : palette.query)
+                Text(palette.query.isEmpty ? "Find commands, projects, or chats…" : palette.query)
                     .foregroundStyle(palette.query.isEmpty ? colors.tertiary : colors.primary)
                 Rectangle().fill(colors.accent).frame(width: 1.5, height: 17)
                 Spacer()
@@ -1217,7 +1362,7 @@ private struct BoardPaletteView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if items.isEmpty {
-                            Text(searching ? "Searching history…" : "No commands or chats match.")
+                            Text(searching ? "Searching history…" : "No matches.")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(colors.tertiary)
                                 .padding(16)
@@ -1247,7 +1392,7 @@ private struct BoardPaletteView: View {
             Rectangle().fill(colors.divider).frame(height: 1)
             HStack(spacing: 14) {
                 hint("↑↓", "Move")
-                if items.indices.contains(palette.index), case .chat(_, nil) = items[palette.index] {
+                if items.indices.contains(palette.index), case .chat(_, nil, _) = items[palette.index] {
                     hint("↵", "Open in its app")
                 } else {
                     hint("↵", "Run")
@@ -1281,9 +1426,15 @@ private struct BoardPaletteView: View {
                 Spacer(minLength: 12)
                 Text(action.group.rawValue).font(.system(size: 11)).foregroundStyle(colors.tertiary)
                 BoardKeys(keys: [action.keys[0]], colors: colors)
-            case let .chat(row, column):
+            case let .project(_, title):
+                Image(systemName: "folder").foregroundStyle(colors.secondary)
+                Text(title).font(.system(size: 13)).foregroundStyle(colors.primary).lineLimit(1)
+                Spacer(minLength: 12)
+                Text("Project").font(.system(size: 11)).foregroundStyle(colors.secondary)
+            case let .chat(row, column, title):
                 SourceAppIcon(source: row.session.source, size: 14)
-                Text(row.session.title).font(.system(size: 13)).foregroundStyle(colors.primary).lineLimit(1)
+                Text(title).font(.system(size: 13)).foregroundStyle(colors.primary).lineLimit(1)
+                    .help(row.session.title)
                 Spacer(minLength: 12)
                 if let column { GroupGlyph(group: column.group, colors: colors) }
                 Text(column?.title ?? "History").font(.system(size: 11)).foregroundStyle(colors.secondary)

@@ -184,6 +184,7 @@ final class OverlayController {
     var onShowSummarySettings: (() -> Void)?
     /// C: grow into the cockpit, keeping this chat selected.
     var onExpand: ((String?) -> Void)?
+    var onShowBoard: (() -> Void)?
     var onInstallUpdate: (() -> Void)?
 
     var isShowing: Bool { sidebar.isVisible }
@@ -211,6 +212,7 @@ final class OverlayController {
         let list = SidebarView(store: store, open: { [weak self] in self?.onOpen?($0) },
                                hide: { [weak self] in self?.onHide?($0) },
                                showMenu: { [weak self] in self?.showMoreMenu() },
+                               showBoard: { [weak self] in self?.onShowBoard?() },
                                showSummarySettings: { [weak self] in self?.onShowSummarySettings?() },
                                installUpdate: { [weak self] in self?.onInstallUpdate?() },
                                jump: { [weak self] in self?.jumpByNumber() },
@@ -744,6 +746,12 @@ final class OverlayController {
         func press(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
             sendTestKey(text, code: code, flags: flags)
         }
+        let originalBoard = onShowBoard
+        defer { onShowBoard = originalBoard }
+        var boardOpens = 0
+        onShowBoard = { boardOpens += 1 }
+        press("b", code: 11)
+        precondition(boardOpens == 1, "B should open the Board directly from the sidebar")
         let startingLayout = store.showsAllSummaries
         press("d", code: 2)
         precondition(store.showsAllSummaries != startingLayout && !store.isSearching)
@@ -752,6 +760,9 @@ final class OverlayController {
         press("g", code: 5)
         precondition(!store.isSearching, "Letters are commands; they must not start a search")
         press("/", code: 44)
+        press("b", code: 11)
+        precondition(store.query == "b" && boardOpens == 1, "B should type while searching")
+        press("\u{7f}", code: 51)
         press("g", code: 5)
         precondition(store.query == "g" && store.shownRows.contains { $0.session.source == .grok })
         press("#", code: 20, flags: .option)
@@ -1577,6 +1588,10 @@ final class OverlayController {
             default:
                 if let digit = event.characters { typeJumpDigit(digit) }
             }
+            return true
+        }
+        if !store.isSearching, flags.isEmpty, event.characters?.lowercased() == "b" {
+            if !event.isARepeat { onShowBoard?() }
             return true
         }
         // The Usage tab lists no chats: Tab and Esc work as anywhere, R asks again and / searches the Inbox.

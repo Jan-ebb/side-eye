@@ -198,25 +198,28 @@ A brief says what a chat is, where it stands and what that means for you, so a g
 
 ### Board
 
-The board is a window to keep open, full screen on its own Space if you like, that sorts every current chat into a column by state, like a Kanban board: **Working**, **Needs you**, **Review** and **Idle**. Cards move between columns by themselves as agents start, ask for you and finish. Choose **Open Board** from the menu bar icon (⌘B while its menu is open), or press B in the cockpit.
+Click **Board** at the top of the sidebar, press **B** in the sidebar or cockpit, or press **⌃⌥B** from any app. **Open Board** is also in the Side Eye menu. The Board keeps current chats in four live columns, **Working**, **Needs you**, **Review** and **Idle**.
 
-- **Cards.** Each card shows the chat's app, project, title and how long ago it last changed, then the Codex brief's headline or the local summary, and with Codex briefs on, what is happening **Now**. Unread replies carry a dot and come first in Review.
+- **Projects.** The list uses the same projects and attention order as the cockpit. **All projects** groups cards by project in each column. Pick a project to see its chats across all four states. Chats without a project appear under their app.
+- **Cards.** The title tells you what the conversation is about. A single update highlights the work underway, a decision you need to make, or the latest result. Side Eye uses a current Codex brief or local summary and skips generic completion messages. When there’s no useful update, the column tells you the state. The app icon and time sit below the text. A dot marks unread replies.
 - **Detail.** The card in focus shows the same detail as in the cockpit beside the columns. Space hides it and shows it again, and the board remembers which. Narrow windows scroll the columns sideways.
 - **An app while it is open.** While the board is open Side Eye has a Dock icon and a place in ⌘Tab, and ⌃⌘F or the green button makes it full screen. Closing the board makes Side Eye a menu-bar app again. If the board is open when Side Eye quits, it opens again, full screen if it was, the next time Side Eye starts.
 - **Live.** While the board can be seen, working chats get fresh summaries as they would in the open sidebar, and with Codex briefs on, every current chat is briefed as it changes. Behind other windows or minimized, it stops asking for them.
 
 #### Board keys
 
-The board is built to be driven from the keyboard, the way Linear is. **⌘K** opens a command palette that finds any command by name, and any chat by its title or project; it says what a command will act on, such as **Archive 3 chats**, and Return on a current chat goes to its card (⌘Return opens it in its app). Return on a [History](#search-all-chats) result opens it directly in its app. **?** shows every shortcut. The palette, the sheet and the keys all come from one list, so what they show is what works.
+**⌘K** searches for commands, projects and chats across the whole Board. Return on a project shows its Board, and Return on a current chat goes to its card. ⌘Return opens the chat in its app. Return on a [History](#search-all-chats) result opens it directly in its app. **?** shows the keyboard shortcuts.
 
 | Key | Action |
 | --- | --- |
 | ↑ / ↓, or J / K | Move up or down a column. ⌥↑ / ⌥↓ go to its top or bottom. |
 | ← / → | Move to the next column that has cards, at about the same height. |
-| G then W, N, R or I | Go to Working, Needs you, Review or Idle. |
+| [ / ] | Switch to the previous or next project. |
+| 0 | Show all projects. |
+| 1 / 2 / 3 / 4 | Go to Working, Needs you, Review or Idle. G then W, N, R or I also works. |
 | N | The next chat that needs you: questions first, then unread replies. |
 | / or ⌘F | Filter every column as you type. Return keeps the filter; Esc clears it. |
-| X | Select the card in focus, or unselect it. ⇧↑ / ⇧↓ select as you move, ⌘A selects every card, ⌘-click and ⇧-click work too. |
+| X | Select or unselect the card in focus. ⇧↑ / ⇧↓ select as you move, and ⌘A selects the cards in the current view. ⌘-click and ⇧-click work too. Changing projects clears the selection. |
 | Return or O | Open the chat in its app. The board stays open. |
 | E or Delete, L, F, U | Archive, move to Later, favorite, mark read or unread: the selected chats, or the one in focus. Z or ⌘Z undoes. |
 | R | Have Codex brief the chats again now. |

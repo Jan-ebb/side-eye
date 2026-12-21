@@ -114,12 +114,14 @@ final class CockpitModel: ObservableObject {
     /// `project` names the project a chat is in, or nil when nothing is known yet: see `ProjectSorter`.
     static func sections(_ rows: [SessionRow], grouping: CockpitGrouping, query: String?,
                          workingStart: (String) -> Date? = { _ in nil },
-                         project: (Session) -> String? = { $0.workspace }) -> [CockpitSection] {
+                         project: (Session) -> String? = { $0.workspace },
+                         extraText: (SessionRow) -> String = { _ in "" }) -> [CockpitSection] {
         let terms = (query ?? "").lowercased().split(whereSeparator: \.isWhitespace)
         let visible = terms.isEmpty ? rows : rows.filter { row in
             let session = row.session
             let text = [session.title, session.source.name, session.detail, session.stateSummary ?? "",
-                        row.statusLabel, project(session) ?? "", session.repository ?? ""].joined(separator: " ").lowercased()
+                        row.statusLabel, project(session) ?? "", session.repository ?? "", extraText(row)]
+                .joined(separator: " ").lowercased()
             return terms.allSatisfy { text.contains($0) }
         }
         // Working chats keep the time their turn began, so they hold still while they report activity.
@@ -1216,7 +1218,9 @@ private struct BriefCard: View {
         case let .shown(brief, current, updating):
             VStack(alignment: .leading, spacing: 12) {
                 line("The story", brief.story, emphasis: true)
-                line("Right now", brief.now)
+                if let update = BoardCardCopy.detail(brief.now, beyond: brief.story) {
+                    line("Right now", update)
+                }
                 line("So what", brief.soWhat, tint: colors.accent)
                 HStack(spacing: 6) {
                     if updating {

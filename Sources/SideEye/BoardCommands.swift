@@ -6,6 +6,7 @@ enum BoardAction: String, CaseIterable, Identifiable {
     // Navigate
     case moveDown, moveUp, moveLeft, moveRight, columnTop, columnBottom, nextAttention
     case goWorking, goNeedsYou, goReview, goIdle, filter
+    case previousProject, nextProject, allProjects
     // Select
     case mark, markDown, markUp, markAll, clearMarks
     // Chats
@@ -25,7 +26,8 @@ enum BoardAction: String, CaseIterable, Identifiable {
     var group: Group {
         switch self {
         case .moveDown, .moveUp, .moveLeft, .moveRight, .columnTop, .columnBottom, .nextAttention,
-             .goWorking, .goNeedsYou, .goReview, .goIdle, .filter: .navigate
+             .goWorking, .goNeedsYou, .goReview, .goIdle, .filter,
+             .previousProject, .nextProject, .allProjects: .navigate
         case .mark, .markDown, .markUp, .markAll, .clearMarks: .select
         case .open, .archive, .later, .favorite, .toggleRead, .rebrief, .copyBrief, .undo: .chats
         case .peek, .detailDown, .detailUp, .palette, .help, .escape,
@@ -49,6 +51,9 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case .goReview: "Go to Review"
         case .goIdle: "Go to Idle"
         case .filter: "Filter chats"
+        case .previousProject: "Previous project"
+        case .nextProject: "Next project"
+        case .allProjects: "Show all projects"
         case .mark: "Select or unselect"
         case .markDown: "Select down"
         case .markUp: "Select up"
@@ -88,10 +93,13 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case .columnTop: [["⌥↑"]]
         case .columnBottom: [["⌥↓"]]
         case .nextAttention: [["N"]]
-        case .goWorking: [["G", "W"]]
-        case .goNeedsYou: [["G", "N"]]
-        case .goReview: [["G", "R"]]
-        case .goIdle: [["G", "I"]]
+        case .goWorking: [["1"], ["G", "W"]]
+        case .goNeedsYou: [["2"], ["G", "N"]]
+        case .goReview: [["3"], ["G", "R"]]
+        case .goIdle: [["4"], ["G", "I"]]
+        case .previousProject: [["["]]
+        case .nextProject: [["]"]]
+        case .allProjects: [["0"]]
         case .filter: [["/"], ["⌘F"]]
         case .mark: [["X"]]
         case .markDown: [["⇧↓"], ["⇧J"]]
@@ -242,6 +250,13 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case "j": return .moveDown
         case "k": return .moveUp
         case "n": return .nextAttention
+        case "1": return .goWorking
+        case "2": return .goNeedsYou
+        case "3": return .goReview
+        case "4": return .goIdle
+        case "[": return .previousProject
+        case "]": return .nextProject
+        case "0": return .allProjects
         case "/": return .filter
         case "x": return .mark
         case "o": return .open
@@ -284,16 +299,18 @@ struct BoardPalette: Equatable {
     var index = 0
 }
 
-/// A line in the palette: a command, or a chat to go to.
+/// A line in the palette: a command, project, or chat to go to.
 enum BoardPaletteItem: Identifiable, Equatable {
     case action(BoardAction, title: String)
+    case project(id: String, title: String)
     /// A history match has no card on the board. Return opens it in its app.
-    case chat(SessionRow, column: BoardColumn?)
+    case chat(SessionRow, column: BoardColumn?, title: String)
 
     var id: String {
         switch self {
         case .action(let action, _): "action:" + action.rawValue
-        case .chat(let row, _): "chat:" + row.id
+        case .project(let id, _): "scope:" + id
+        case .chat(let row, _, _): "chat:" + row.id
         }
     }
 }
