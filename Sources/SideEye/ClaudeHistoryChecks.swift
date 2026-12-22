@@ -55,6 +55,60 @@ extension SelfChecks {
                      && rows.first { $0.id == "claude:" + renamedID }?.title == "Night sailing",
                      "Search must find indexed, unindexed and renamed terminal chats")
 
+        // Side chats, forks and sessions another chat started say where they came from, in any shape.
+        // One cut loose from that chat counts as a chat of its own, and so does one with an empty origin.
+        let childTranscript = UUID().uuidString
+        for (name, origin) in [
+            ("side", #""spawnedFrom":{"sessionId":"local_harbor","btw":true},"cliSessionId":"\#(childTranscript)""#),
+            ("fork", #""forkedFromSessionId":"local_harbor""#),
+            ("reshaped", #""spawnedFrom":"local_harbor","lineageDetached":false"#),
+            ("detached", #""spawnedFrom":{"sessionId":"local_harbor"},"lineageDetached":true"#),
+            ("plain", #""spawnedFrom":null,"forkedFromSessionId":null"#),
+        ] {
+            try! Data(#"{"title":"Harbor \#(name)","cwd":"/tmp/harbor",\#(origin)}"#.utf8)
+                .write(to: desktop.appendingPathComponent("local_\(name).json"))
+        }
+        try! Data(prompt.utf8).write(to: project.appendingPathComponent(childTranscript + ".jsonl"))
+        let related = ClaudeProvider(home: home, config: config).history()
+        let subchats = related.filter { $0.isSubchat == true }
+        precondition(Set(subchats.map(\.id)) == ["claude:local_side", "claude:local_fork", "claude:local_reshaped"]
+                     && related.count == 9 && !related.contains { $0.id == "claude:" + childTranscript },
+                     "Subchats must be told apart, and their transcripts must not list them a second time")
+
+        let suite = "side-eye.subchat-check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date()
+        func live(_ id: String, subchat: Bool?) -> Session {
+            Session(id: id, source: .claude, title: "Harbor", status: .needsInput, updatedAt: now,
+                    route: .url("claude://code"), isSubchat: subchat)
+        }
+        MainActor.assumeIsolated {
+            let store = SessionStore(defaults: defaults)
+            store.chatHistory = ChatHistory { _ in related }
+            @MainActor func found() -> Set<String> {
+                store.searchHistory("harbor", in: .board, refresh: true)
+                let end = Date().addingTimeInterval(5)
+                while store.searchingHistory(in: .board), Date() < end {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+                return Set(store.historyMatches(in: .board).map(\.id))
+            }
+            store.ingest([], now: now)
+            var alerts: [String] = []
+            store.onAttention = { alerts += $0.map(\.id) }
+            store.ingest([live("parent", subchat: nil), live("child", subchat: true)], now: now)
+            precondition(!store.showsSubchats && store.rows.map(\.id) == ["parent"] && store.attentionCount == 1
+                         && alerts == ["parent"], "Subchats must stay out of the list, the count and nudges by default")
+            precondition(found() == Set(related.map(\.id)).subtracting(subchats.map(\.id)),
+                         "Search must leave subchats out by default")
+            store.setShowsSubchats(true)
+            precondition(Set(store.rows.map(\.id)) == ["parent", "child"] && found() == Set(related.map(\.id))
+                         && SessionStore(defaults: defaults).showsSubchats, "The setting must bring subchats back and be kept")
+            store.setShowsSubchats(false)
+            precondition(store.rows.map(\.id) == ["parent"], "Switching it off must take them out at once")
+        }
+
         // Check the exact command without launching Terminal or Claude.
         let executable = URL(fileURLWithPath: "/Applications/Example CLI/claude")
         func command(_ directory: String, id: String = closedID) -> String? {

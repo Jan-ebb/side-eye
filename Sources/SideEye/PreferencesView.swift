@@ -178,6 +178,16 @@ struct PreferencesView: View {
                 }
                 SettingsDivider()
                 sourceRow(.claude)
+                if isOn(.claude) {
+                    SettingsDivider(inset: Self.optionInset)
+                    settingToggle("Include subchats", detail: "Side chats, forks and sessions another chat started.",
+                                  inset: Self.optionInset, compact: true,
+                                  value: Binding(get: { store.showsSubchats }, set: { enabled in
+                                      guard enabled != store.showsSubchats else { return }
+                                      store.setShowsSubchats(enabled)
+                                      model.refreshSources()
+                                  }))
+                }
                 usageToggle(.claude)
                 SettingsDivider()
                 sourceRow(.cursor)

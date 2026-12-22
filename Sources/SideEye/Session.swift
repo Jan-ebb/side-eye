@@ -84,6 +84,8 @@ struct Session: Identifiable, Codable, Equatable, Sendable {
     var completedAt: Date? = nil
     var stateSummary: String? = nil
     var isAutomationRun: Bool? = nil
+    /// A side chat, a fork or a session another chat started. Left out unless Settings includes them.
+    var isSubchat: Bool? = nil
     /// The GitHub repository the chat works in, as "owner/name", where its app says. It tells the
     /// cockpit which project a folder such as "hardware" belongs to.
     var repository: String? = nil

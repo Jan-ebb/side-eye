@@ -3793,11 +3793,15 @@ enum SelfChecks {
         // The report counts summaries for every chat, as with the sidebar open.
         summaries.setWatching(true)
         let includesAutomation = UserDefaults.standard.bool(forKey: SessionStore.automationRunsPreferenceKey)
+        let includesSubchats = UserDefaults.standard.bool(forKey: SessionStore.subchatsPreferenceKey)
         let queue = DispatchQueue(label: "SideEye.diagnostics", qos: .utility)
         queue.async {
             _ = claude.scan()
             queue.asyncAfter(deadline: .now() + 1.5) {
-                let snapshot = codex.scan(includeAutomationRuns: includesAutomation) + claude.scan() + desktop.scan()
+                let chats = claude.scan()
+                let kept = chats.filter { includesSubchats || $0.isSubchat != true }
+                if kept.count < chats.count { print("Claude Code: \(chats.count - kept.count) subchats left out") }
+                let snapshot = codex.scan(includeAutomationRuns: includesAutomation) + kept + desktop.scan()
                 _ = summaries.annotate(snapshot)
                 queue.asyncAfter(deadline: .now() + 13) {
                     let sessions = summaries.annotate(snapshot)
@@ -3842,7 +3846,8 @@ enum SelfChecks {
         let count = Int(ProcessInfo.processInfo.environment["SIDE_EYE_BRIEF_COUNT"] ?? "") ?? 3
         Task {
             let sessions = await Task.detached {
-                CodexProvider().scan(includeAutomationRuns: false) + ClaudeProvider().scan() + DesktopProvider().scan()
+                CodexProvider().scan(includeAutomationRuns: false) + ClaudeProvider().scan().filter { $0.isSubchat != true }
+                    + DesktopProvider().scan()
             }.value
             // The newest chat of each app first, so each reader is tried.
             let newest = sessions.filter { $0.status != .unknown && $0.detail != Session.linkDetail }

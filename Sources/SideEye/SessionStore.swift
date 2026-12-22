@@ -85,6 +85,7 @@ enum SidebarItem: Identifiable, Equatable {
 @MainActor
 final class SessionStore: ObservableObject {
     nonisolated static let automationRunsPreferenceKey = "showsAutomationRuns"
+    nonisolated static let subchatsPreferenceKey = "showsSubchats"
     private static let briefingPreferenceKey = "sidebarUsesBriefing"
     private static let pinnedPreferenceKey = "pinnedSessionIDs"
     static let maxPins = 30
@@ -125,6 +126,7 @@ final class SessionStore: ObservableObject {
     /// Favorites, in the order they were added. They stay in their groups in the Inbox and have their own tab.
     @Published private(set) var pinnedIDs: [String]
     @Published private(set) var showsAutomationRuns: Bool
+    @Published private(set) var showsSubchats: Bool
     @Published var numberEntry: String? {
         didSet { if numberEntry != nil { clearMarks() } }
     }
@@ -377,7 +379,7 @@ final class SessionStore: ObservableObject {
         guard refresh || historyResults[place]?.query != text else { return }
         historyTasks[place]?.cancel()
         let scope = ChatHistory.Scope(sources: Set(Source.allCases.filter { $0.isEnabled(in: defaults) }),
-                                      automationRuns: showsAutomationRuns)
+                                      automationRuns: showsAutomationRuns, subchats: showsSubchats)
         historyResults[place] = HistoryResults(query: text, rows: nil)
         historyTasks[place] = Task { [weak self] in
             let matches = await chatHistory.matches(text, in: scope)
@@ -584,6 +586,14 @@ final class SessionStore: ObservableObject {
         rebuild()
     }
 
+    func setShowsSubchats(_ value: Bool) {
+        guard value != showsSubchats else { return }
+        showsSubchats = value
+        defaults?.set(value, forKey: Self.subchatsPreferenceKey)
+        refreshSearches()
+        rebuild()
+    }
+
     func setQuery(_ value: String?) {
         let nextQuery = value.map { String($0.prefix(80)) }
         let changed = nextQuery != searchQuery
@@ -674,6 +684,7 @@ final class SessionStore: ObservableObject {
         hiddenUpdate = defaults?.string(forKey: "updateNoteHiddenVersion")
         pinnedIDs = defaults?.stringArray(forKey: Self.pinnedPreferenceKey) ?? []
         showsAutomationRuns = defaults?.bool(forKey: Self.automationRunsPreferenceKey) ?? false
+        showsSubchats = defaults?.bool(forKey: Self.subchatsPreferenceKey) ?? false
         grokMainOnly = defaults?.bool(forKey: "grokMainAgentsOnly") ?? false
         mainGrokIDs = Set(defaults?.stringArray(forKey: "grokMainAgentIDs") ?? [])
         knownGrokIDs = defaults?.stringArray(forKey: "grokKnownAgentIDs").map { Set($0) }
@@ -1108,7 +1119,8 @@ final class SessionStore: ObservableObject {
         // A saved route can outlive its source scan, but its reported state cannot.
         Session(id: session.id, source: session.source, title: session.title, detail: session.detail,
                 status: .unknown, updatedAt: session.updatedAt, route: session.route,
-                completedAt: session.completedAt, isAutomationRun: session.isAutomationRun)
+                completedAt: session.completedAt, isAutomationRun: session.isAutomationRun,
+                isSubchat: session.isSubchat)
     }
 
     private func trimArchive(now: Date) {
@@ -1335,7 +1347,8 @@ final class SessionStore: ObservableObject {
 
     private func isIncluded(_ session: Session) -> Bool {
         guard session.source.isEnabled(in: defaults),
-              showsAutomationRuns || session.isAutomationRun != true else { return false }
+              showsAutomationRuns || session.isAutomationRun != true,
+              showsSubchats || session.isSubchat != true else { return false }
         return session.source != .grok || !grokMainOnly || mainGrokIDs.contains(session.id)
     }
 

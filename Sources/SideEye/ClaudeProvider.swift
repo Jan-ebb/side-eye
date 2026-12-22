@@ -17,6 +17,17 @@ final class ClaudeProvider: @unchecked Sendable {
         let statusUpdatedAt: Int64?
     }
 
+    /// Claude Desktop files side chats, forks and sessions another chat started beside the chats a person
+    /// opens, and says on each which chat it came from. One since cut loose from that chat stands alone.
+    private struct Origin: Decodable {
+        // Only its presence counts, so a change to what it holds can't hide the whole entry.
+        init(from decoder: Decoder) {}
+    }
+
+    private static func isSubchat(spawnedFrom: Origin?, forkedFrom: Origin?, detached: Bool?) -> Bool {
+        (spawnedFrom != nil || forkedFrom != nil) && detached != true
+    }
+
     private struct DesktopEntry: Decodable {
         let title: String?
         let isArchived: Bool?
@@ -29,6 +40,13 @@ final class ClaudeProvider: @unchecked Sendable {
         let errorAt: Int64?
         let lastAssistantUuid: String?
         let postTurnSummary: TurnNote?
+        let spawnedFrom: Origin?
+        let forkedFromSessionId: Origin?
+        let lineageDetached: Bool?
+
+        var isSubchat: Bool {
+            ClaudeProvider.isSubchat(spawnedFrom: spawnedFrom, forkedFrom: forkedFromSessionId, detached: lineageDetached)
+        }
 
         /// Claude Desktop files a short note on each finished reply and removes it when the next turn starts.
         /// It is read leniently: a note in a shape this build doesn't know counts as no note.
@@ -164,7 +182,8 @@ final class ClaudeProvider: @unchecked Sendable {
                                                        background: agent?.kind == "background"),
                                    status: asksAtTheEnd ? .needsInput : status, updatedAt: Self.date(edge),
                                    route: route, activityID: "\(entry.pid):\(edge)", reviewedBySource: reviewed,
-                                   completedAt: didComplete ? Self.date(edge) : nil)
+                                   completedAt: didComplete ? Self.date(edge) : nil,
+                                   isSubchat: desktop?.isSubchat)
         }
 
         for agent in agents {
@@ -232,7 +251,10 @@ final class ClaudeProvider: @unchecked Sendable {
                 let row = Session(id: "claude:" + id, source: .claude,
                                   title: Self.title(entry.title, directory: directory),
                                   detail: Self.detail(directory, desktop: true), status: .idle,
-                                  updatedAt: updated, route: .url(route))
+                                  updatedAt: updated, route: .url(route),
+                                  isSubchat: Self.isSubchat(spawnedFrom: entry.spawnedFrom,
+                                                            forkedFrom: entry.forkedFromSessionId,
+                                                            detached: entry.lineageDetached))
                 if let other = sessions[row.id], other.updatedAt >= updated { continue }
                 sessions[row.id] = row
             }
@@ -278,6 +300,9 @@ final class ClaudeProvider: @unchecked Sendable {
         let lastTurnEdgeAt: Int64?
         let cliSessionId: String?
         let lastAssistantCliSessionId: String?
+        let spawnedFrom: Origin?
+        let forkedFromSessionId: Origin?
+        let lineageDetached: Bool?
     }
 
     private struct ProjectIndex: Decodable {

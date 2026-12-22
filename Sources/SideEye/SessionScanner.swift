@@ -49,6 +49,7 @@ final class SessionScanner: @unchecked Sendable {
     private func scan() {
         let defaults = UserDefaults.standard
         let includesAutomation = defaults.bool(forKey: SessionStore.automationRunsPreferenceKey)
+        let includesSubchats = defaults.bool(forKey: SessionStore.subchatsPreferenceKey)
         let codexSessions: [Session]
         if Source.codex.isEnabled(in: defaults) {
             codexSessions = codex.scan(includeAutomationRuns: includesAutomation)
@@ -58,7 +59,7 @@ final class SessionScanner: @unchecked Sendable {
         }
         let claudeSessions = Source.claude.isEnabled(in: defaults) ? claude.scan() : []
         latestSnapshot = codexSessions.filter { includesAutomation || $0.isAutomationRun != true }
-            + claudeSessions + desktop.scan()
+            + claudeSessions.filter { includesSubchats || $0.isSubchat != true } + desktop.scan()
         let snapshot = summaries.annotate(latestSnapshot)
         let grokAgents = desktop.grokAgents
         DispatchQueue.main.async { [receive, receiveGrokAgents] in

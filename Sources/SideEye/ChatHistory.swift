@@ -8,6 +8,7 @@ actor ChatHistory {
     struct Scope: Equatable {
         let sources: Set<Source>
         let automationRuns: Bool
+        let subchats: Bool
     }
 
     private struct Document {
@@ -45,7 +46,8 @@ actor ChatHistory {
         if self.scope != scope || Date().timeIntervalSince(loadedAt) >= 60 {
             var unique: [String: Session] = [:]
             for session in load(scope) where scope.sources.contains(session.source)
-                && (scope.automationRuns || session.isAutomationRun != true) {
+                && (scope.automationRuns || session.isAutomationRun != true)
+                && (scope.subchats || session.isSubchat != true) {
                 if let prior = unique[session.id], prior.updatedAt >= session.updatedAt { continue }
                 unique[session.id] = session
             }
