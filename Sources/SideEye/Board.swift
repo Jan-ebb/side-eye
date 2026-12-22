@@ -82,6 +82,8 @@ struct BoardLayout {
 final class BoardModel: ObservableObject {
     static let peekKey = "boardPeek"
     static let hiddenKey = "boardHiddenColumns"
+    static let modeKey = "boardMode"
+    static let depthKey = "zoomDepth"
 
     /// Chats picked with X, ⇧↑↓, ⌘A or ⌘-click; the chat actions act on all of them.
     @Published var marked: Set<String> = []
@@ -105,10 +107,27 @@ final class BoardModel: ObservableObject {
         didSet { defaults?.set(hidden.map(\.rawValue).sorted(), forKey: Self.hiddenKey) }
     }
 
+    @Published var mode: BoardMode {
+        didSet { defaults?.set(mode.rawValue, forKey: Self.modeKey) }
+    }
+    /// How much of every chat Zoom shows, and the chats opened or closed on their own.
+    @Published var depth: ZoomDepth {
+        didSet { defaults?.set(depth.rawValue, forKey: Self.depthKey) }
+    }
+    @Published var ownDepth: [String: ZoomDepth] = [:]
+    /// Zoom shows only the chats with this status. Like a filter, it isn't remembered.
+    @Published var only: ZoomStatus?
+    @Published var scroll = ZoomScroll()
+
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults?) {
+    func depth(of id: String) -> ZoomDepth { ownDepth[id] ?? depth }
+
+    /// `briefed`: Zoom lives from Codex's verdicts, so without them the board opens in columns until you choose.
+    init(defaults: UserDefaults?, briefed: Bool = false) {
         self.defaults = defaults
+        mode = defaults?.string(forKey: Self.modeKey).flatMap(BoardMode.init) ?? (briefed ? .zoom : .columns)
+        depth = (defaults?.object(forKey: Self.depthKey) as? Int).flatMap(ZoomDepth.init) ?? .verdict
         peek = defaults?.object(forKey: Self.peekKey) as? Bool ?? true
         hidden = Set((defaults?.array(forKey: Self.hiddenKey) as? [Int] ?? []).compactMap(BoardColumn.init(rawValue:)))
     }
@@ -153,14 +172,17 @@ final class BoardController: NSObject, NSWindowDelegate {
     private var briefWatch: AnyCancellable?
     private var chordTimeout: DispatchWorkItem?
     private var terminating = false
-    /// Where the focus was, so archiving a chat moves it to the card that takes its place.
-    private var focusPlace: (column: BoardColumn, index: Int)?
+    /// Where the focus was, so archiving a chat moves it to the one that takes its place. Zoom has no columns.
+    private var focusPlace: (column: BoardColumn?, index: Int)?
+    let zoomFrames = ZoomFrames()
 
     var onOpen: ((Session) -> Void)?
     var onHide: (([Session]) -> Void)?
     var onLater: (([Session]) -> Void)?
     var onTogglePin: ((Session) -> Void)?
     var onUndo: (() -> Void)?
+    /// One of the answers Zoom offers for a chat that waits for you.
+    var onAnswer: ((String, Session) -> Void)?
     var onShowSettings: (() -> Void)?
     var onReport: ((String) -> Void)?
     /// True while the board can be seen, so working chats get fresh summaries only then.
@@ -176,7 +198,7 @@ final class BoardController: NSObject, NSWindowDelegate {
         self.briefs = briefs
         self.remembersFrame = remembersFrame
         model = CockpitModel(defaults: nil)
-        board = BoardModel(defaults: defaults)
+        board = BoardModel(defaults: defaults, briefed: briefs.isEnabled)
         board.onSearch = { [weak store] in store?.searchHistory($0, in: .board) }
         loader = EvidenceLoader(model: model, defaults: defaults)
         super.init()
@@ -194,9 +216,108 @@ final class BoardController: NSObject, NSWindowDelegate {
     var layout: BoardLayout {
         let rows = store.cockpitRows
         let assigned = ProjectSorter.assign(rows.map(\.session), memory: projects.memory)
-        return Self.layout(rows, projectID: board.projectID, query: board.filter,
+        // Zoom lists every project, so the project picked for the columns does not narrow it.
+        let zooming = board.mode == .zoom
+        return Self.layout(rows, projectID: zooming ? nil : board.projectID, query: board.filter,
                            workingStart: store.workingStart, project: { assigned[$0.id] },
-                           cardText: { self.cardCopy(for: $0).searchText })
+                           cardText: { zooming ? self.zoomChat($0, in: nil).searchText : self.cardCopy(for: $0).searchText })
+    }
+
+    // MARK: Zoom
+
+    private func zoomChat(_ row: SessionRow, in section: CockpitSection?) -> ZoomChat {
+        ZoomChat(row: row, projectID: section?.id ?? "", project: section?.title ?? "", copy: cardCopy(for: row),
+                 notes: briefs.currentNotes(row.session, workingSince: store.workingStart(row.id)),
+                 story: briefs.isEnabled ? briefs.brief(for: row.id)?.story : nil)
+    }
+
+    /// The list Zoom shows. `board` saves working out the layout again when the caller has it.
+    func zoomList(_ layout: BoardLayout? = nil) -> ZoomList {
+        let layout = layout ?? self.layout
+        let filtering = board.filter?.isEmpty == false
+        return ZoomList.make(layout.projects.map { section in (section, section.rows.map { zoomChat($0, in: section) }) },
+                             only: board.only,
+                             matching: filtering ? Set(layout.lanes.flatMap(\.rows).map(\.id)) : nil)
+    }
+
+    /// The status of every chat by project, whatever the list leaves out.
+    func statuses(_ layout: BoardLayout) -> [String: [ZoomStatus]] {
+        layout.projects.reduce(into: [:]) { statuses, section in
+            statuses[section.id] = section.rows.map { zoomChat($0, in: section).status }
+        }
+    }
+
+    private func scroll(_ target: ZoomScroll.Target) {
+        board.scroll = ZoomScroll(target: target, step: board.scroll.step + 1)
+    }
+
+    /// Opens one chat further or closes it a step. The rest of the list stays as it is.
+    private func zoom(_ id: String, by step: Int) {
+        let depth = board.depth(of: id).stepped(step)
+        board.ownDepth[id] = depth == board.depth && depth == .verdict ? nil : depth
+        scroll(.reveal)
+    }
+
+    /// A click on a verdict: a step deeper, and from the deepest level back to the verdict.
+    func tapZoom(_ id: String) {
+        focus(id)
+        if board.depth(of: id) == .all { board.ownDepth[id] = .verdict; scroll(.reveal) } else { zoom(id, by: 1) }
+    }
+
+    func setDepth(_ depth: ZoomDepth) {
+        board.ownDepth = [:]
+        board.depth = depth
+        scroll(.keep)
+    }
+
+    /// Leaves only the chats with this status, or brings the rest back.
+    func show(only status: ZoomStatus) {
+        board.only = board.only == status ? nil : status
+        pruneMarks()
+        if focusedRow == nil { focusFirst() }
+        scroll(.top)
+    }
+
+    /// The next chat, open as far as this one was, so you can read on.
+    private func stepZoom(_ by: Int) {
+        let ids = visibleRows.map(\.id)
+        guard let id = model.selectedID, let index = ids.firstIndex(of: id) else { focusFirst(); return }
+        guard ids.indices.contains(index + by) else { return }
+        let depth = board.ownDepth.removeValue(forKey: id)
+        if let depth { board.ownDepth[ids[index + by]] = depth }
+        focus(ids[index + by])
+    }
+
+    func jump(to id: String) {
+        if !zoomList().sections.contains(where: { $0.id == id }) {
+            board.only = nil
+            board.filter = nil
+            board.typing = false
+        }
+        guard let first = zoomList().sections.first(where: { $0.id == id })?.chats.first else { return }
+        focus(first.id)
+        scroll(.project(id))
+    }
+
+    func switchMode(to mode: BoardMode) {
+        guard mode != board.mode else { return }
+        let project = layout.projects.first { $0.id == board.projectID }
+        board.mode = mode
+        pruneMarks()
+        if mode == .zoom, let project, focusedRow == nil || !project.rows.contains(where: { $0.id == model.selectedID }) {
+            jump(to: project.id)
+        } else if mode == .columns, let project, !project.rows.contains(where: { $0.id == model.selectedID }) {
+            board.projectID = nil
+        }
+        if focusedRow == nil { focusFirst() }
+        rememberPlace()
+        loadFocused()
+        scroll(.reveal)
+    }
+
+    func answer(_ text: String, _ row: SessionRow) {
+        focus(row.id)
+        onAnswer?(text, row.session)
     }
 
     static func layout(_ rows: [SessionRow], projectID: String? = nil, query: String? = nil,
@@ -229,18 +350,27 @@ final class BoardController: NSObject, NSWindowDelegate {
     /// The columns on screen.
     var visibleLanes: [BoardLane] { lanes.filter { !board.hidden.contains($0.column) } }
 
+    /// The chats on screen, in order, in either view.
+    var visibleRows: [SessionRow] {
+        board.mode == .zoom ? zoomList().chats.map(\.row) : visibleLanes.flatMap(\.rows)
+    }
+
     var focusedRow: SessionRow? {
-        visibleLanes.lazy.flatMap(\.rows).first { $0.id == model.selectedID }
+        visibleRows.first { $0.id == model.selectedID }
     }
 
     /// What the chat commands act on: the selected chats in board order, or else the one in focus.
     var targets: [SessionRow] {
-        let visible = visibleLanes.flatMap(\.rows)
+        let visible = visibleRows
         return board.marked.isEmpty ? visible.filter { $0.id == model.selectedID }
             : visible.filter { board.marked.contains($0.id) }
     }
 
     func selectProject(_ id: String?) {
+        if board.mode == .zoom {
+            if let id { jump(to: id) }
+            return
+        }
         guard id != board.projectID else { return }
         board.projectID = id
         board.marked.removeAll()
@@ -248,7 +378,19 @@ final class BoardController: NSObject, NSWindowDelegate {
         if focusedRow == nil { focusFirst() }
     }
 
+    /// The project of the chat in focus, which the project list lights up in Zoom.
+    func zoomProject(_ layout: BoardLayout) -> CockpitSection? {
+        layout.projects.first { $0.rows.contains { $0.id == model.selectedID } }
+    }
+
     private func stepProject(_ offset: Int) {
+        if board.mode == .zoom {
+            let ids = layout.projects.map(\.id)
+            guard !ids.isEmpty else { return }
+            let current = zoomProject(layout).flatMap { ids.firstIndex(of: $0.id) }
+            jump(to: ids[((current ?? (offset > 0 ? -1 : 0)) + offset + ids.count) % ids.count])
+            return
+        }
         let ids: [String?] = [nil] + layout.projects.map { Optional($0.id) }
         let current = ids.firstIndex(of: board.projectID) ?? 0
         selectProject(ids[(current + offset + ids.count) % ids.count])
@@ -268,7 +410,7 @@ final class BoardController: NSObject, NSWindowDelegate {
 
         if board.projectID != nil, layout.selectedProject == nil { selectProject(nil) }
         if focusedRow == nil {
-            if let wanted = store.nextActionID, visibleLanes.contains(where: { $0.rows.contains { $0.id == wanted } }) {
+            if let wanted = store.nextActionID, visibleRows.contains(where: { $0.id == wanted }) {
                 model.selectedID = wanted
             } else {
                 focusFirst()
@@ -380,19 +522,26 @@ final class BoardController: NSObject, NSWindowDelegate {
         if command {
             if board.marked.contains(id) { board.marked.remove(id) } else { board.marked.insert(id) }
         } else if shift, let from = model.selectedID,
-                  let lane = visibleLanes.first(where: { lane in lane.rows.contains { $0.id == id } }),
-                  let start = lane.rows.firstIndex(where: { $0.id == from }),
-                  let end = lane.rows.firstIndex(where: { $0.id == id }) {
-            board.marked.formUnion(lane.rows[min(start, end)...max(start, end)].map(\.id))
+                  let rows = board.mode == .zoom ? visibleRows
+                    : visibleLanes.first(where: { lane in lane.rows.contains { $0.id == id } })?.rows,
+                  let start = rows.firstIndex(where: { $0.id == from }),
+                  let end = rows.firstIndex(where: { $0.id == id }) {
+            board.marked.formUnion(rows[min(start, end)...max(start, end)].map(\.id))
         }
         focus(id)
     }
 
     private func rememberPlace() {
-        focusPlace = focusIndex.map { ($0.lanes[$0.column].column, $0.index) }
+        if board.mode == .zoom {
+            focusPlace = visibleRows.firstIndex { $0.id == model.selectedID }.map { (nil, $0) }
+        } else {
+            focusPlace = focusIndex.map { ($0.lanes[$0.column].column, $0.index) }
+        }
     }
 
+    /// The detail beside the columns shows what was said. Zoom has its notes and reads nothing.
     private func loadFocused() {
+        guard board.mode == .columns else { return }
         if let row = focusedRow { loader.request([row.session], first: true) }
     }
 
@@ -409,7 +558,14 @@ final class BoardController: NSObject, NSWindowDelegate {
         pruneMarks()
         if model.selectedID != nil, focusedRow == nil {
             // Pick the card that took its place when possible, otherwise the most urgent visible card.
-            if let place = focusPlace, let lane = visibleLanes.first(where: { $0.column == place.column }),
+            let depth = model.selectedID.flatMap { board.ownDepth.removeValue(forKey: $0) }
+            if board.mode == .zoom, let place = focusPlace {
+                let rows = visibleRows
+                let next = rows.isEmpty ? nil : rows[min(place.index, rows.count - 1)].id
+                // Archiving an open chat opens the next one as far, as Next does.
+                if let next, let depth { board.ownDepth[next] = depth }
+                focus(next)
+            } else if let place = focusPlace, let lane = visibleLanes.first(where: { $0.column == place.column }),
                !lane.rows.isEmpty {
                 focus(lane.rows[min(place.index, lane.rows.count - 1)].id)
             } else {
@@ -431,17 +587,20 @@ final class BoardController: NSObject, NSWindowDelegate {
     }
 
     private func focusFirst() {
-        let rows = visibleLanes.flatMap(\.rows)
+        let rows = visibleRows
+        if board.mode == .zoom { focus(rows.first?.id); return }
         focus(rows.min { CockpitModel.rank($0) < CockpitModel.rank($1) }?.id)
     }
 
     private func pruneMarks() {
-        let ids = Set(visibleLanes.flatMap(\.rows).map(\.id))
+        guard !board.marked.isEmpty else { return }
+        let ids = Set(visibleRows.map(\.id))
         if !board.marked.isSubset(of: ids) { board.marked.formIntersection(ids) }
     }
 
     /// ↑↓ within a column, ←→ to the next column that has cards, keeping about the same height.
     private func move(dx: Int, dy: Int) {
+        if board.mode == .zoom { stepZoom(dy); return }
         guard let (lanes, column, index) = focusIndex else { focusFirst(); return }
         if dy != 0 {
             let rows = lanes[column].rows
@@ -470,7 +629,9 @@ final class BoardController: NSObject, NSWindowDelegate {
         case .toggleWorking, .toggleNeedsYou, .toggleReview, .toggleIdle:
             guard let column = action.column else { return action.title }
             return (board.hidden.contains(column) ? "Show " : "Hide ") + column.title
-        default: return action.title
+        case .switchMode: return board.mode == .zoom ? "Show columns" : "Show the list"
+        case .onlyWaiting: return board.only == .needsYou ? "Show every chat" : "Show only chats that need you"
+        default: return action.title(in: board.mode)
         }
     }
 
@@ -478,7 +639,8 @@ final class BoardController: NSObject, NSWindowDelegate {
     func paletteItems(_ query: String) -> [BoardPaletteItem] {
         let count = targets.count
         var commands: [(score: Int, order: Int, item: BoardPaletteItem)] = []
-        for (order, action) in BoardAction.allCases.enumerated() where action.inPalette && (count > 0 || !action.needsChat) {
+        for (order, action) in BoardAction.allCases.enumerated()
+            where action.inPalette && action.isAvailable(in: board.mode) && (count > 0 || !action.needsChat) {
             if action == .rebrief && !briefs.isEnabled { continue }
             let title = paletteTitle(action, count: count)
             if let score = BoardAction.score(query, title) {
@@ -530,6 +692,16 @@ final class BoardController: NSObject, NSWindowDelegate {
                 return
             }
             board.palette = nil
+            if board.mode == .zoom {
+                if !visibleRows.contains(where: { $0.id == row.id }) {
+                    board.only = nil
+                    board.filter = nil
+                    board.typing = false
+                }
+                focus(row.id)
+                scroll(.reveal)
+                return
+            }
             let selected = layout.selectedProject
             if let selected, !selected.rows.contains(where: { $0.id == row.id }) {
                 selectProject(layout.projects.first { $0.rows.contains { $0.id == row.id } }?.id)
@@ -551,6 +723,11 @@ final class BoardController: NSObject, NSWindowDelegate {
         case .moveLeft: move(dx: -1, dy: 0)
         case .moveRight: move(dx: 1, dy: 0)
         case .columnTop, .columnBottom:
+            if board.mode == .zoom {
+                let rows = visibleRows
+                focus((action == .columnTop ? rows.first : rows.last)?.id)
+                return
+            }
             guard let (lanes, column, _) = focusIndex else { focusFirst(); return }
             let rows = lanes[column].rows
             focus((action == .columnTop ? rows.first : rows.last)?.id)
@@ -560,6 +737,11 @@ final class BoardController: NSObject, NSWindowDelegate {
         case .allProjects: selectProject(nil)
         case .goWorking, .goNeedsYou, .goReview, .goIdle:
             guard let column = action.column else { return }
+            if board.mode == .zoom {
+                let rows = visibleRows.filter { SessionGroup($0) == column.group }
+                if let first = rows.first { focus(first.id) } else { onReport?("No chats in \(column.title)") }
+                return
+            }
             board.hidden.remove(column)
             let cards = lanes.first { $0.column == column }?.rows ?? []
             if let first = column == .review ? (cards.first(where: \.needsReview) ?? cards.first) : cards.first {
@@ -579,7 +761,7 @@ final class BoardController: NSObject, NSWindowDelegate {
             move(dx: 0, dy: action == .markDown ? 1 : -1)
             if let id = model.selectedID { board.marked.insert(id) }
         case .markAll:
-            board.marked = Set(visibleLanes.flatMap(\.rows).map(\.id))
+            board.marked = Set(visibleRows.map(\.id))
         case .clearMarks:
             board.marked = []
         case .open:
@@ -621,6 +803,12 @@ final class BoardController: NSObject, NSWindowDelegate {
         case .undo:
             onUndo?()
         case .peek:
+            if board.mode == .zoom {
+                guard let id = model.selectedID else { focusFirst(); return }
+                board.ownDepth[id] = board.depth(of: id) == .all ? .verdict : .all
+                scroll(.reveal)
+                return
+            }
             board.peek.toggle()
             if board.peek, model.selectedID == nil { focusFirst() }
         case .detailDown:
@@ -637,10 +825,16 @@ final class BoardController: NSObject, NSWindowDelegate {
             if board.chord != nil { board.chord = nil }
             else if board.filter != nil { board.filter = nil; board.typing = false }
             else if !board.marked.isEmpty { board.marked = [] }
+            else if board.mode == .zoom, !board.ownDepth.isEmpty { board.ownDepth = [:]; scroll(.reveal) }
             else if model.selectedID != nil { focus(nil) }
         case .toggleWorking, .toggleNeedsYou, .toggleReview, .toggleIdle:
             guard let column = action.column else { return }
             toggle(column)
+        case .switchMode: switchMode(to: board.mode == .zoom ? .columns : .zoom)
+        case .goProject: break // The key says which: see `handleKey`.
+        case .deeper: setDepth(board.depth.stepped(1))
+        case .shallower: setDepth(board.depth.stepped(-1))
+        case .onlyWaiting: show(only: .needsYou)
         case .fullScreen: window?.toggleFullScreen(nil)
         case .settings: onShowSettings?()
         case .closeBoard: close()
@@ -664,6 +858,13 @@ final class BoardController: NSObject, NSWindowDelegate {
 
     /// N: the next chat that asks something of you, a question first, then an unread reply.
     private func nextAttention() {
+        if board.mode == .zoom {
+            let chats = zoomList().chats
+            let waiting = (chats.filter(\.needsYou) + chats.filter { !$0.needsYou && $0.isUnread }).map(\.id)
+            guard !waiting.isEmpty else { onReport?("Nothing needs you"); return }
+            focus(waiting[waiting.firstIndex { $0 == model.selectedID }.map { ($0 + 1) % waiting.count } ?? 0])
+            return
+        }
         let lanes = visibleLanes
         let waiting = (lanes.first { $0.column == .needsYou }?.rows ?? [])
             + (lanes.first { $0.column == .review }?.rows.filter(\.needsReview) ?? [])
@@ -678,6 +879,7 @@ final class BoardController: NSObject, NSWindowDelegate {
             lines += [brief.headline, "Story: \(brief.story)"]
             if !brief.now.isEmpty { lines.append("Now: \(brief.now)") }
             lines.append("So what: \(brief.soWhat)")
+            for point in brief.notes?.watch ?? [] { lines.append("\(point.stuck ? "Needs you" : "Look out for"): \(point.detail)") }
         } else if let summary = row.session.stateSummary {
             lines.append(summary)
         }
@@ -712,11 +914,16 @@ final class BoardController: NSObject, NSWindowDelegate {
             startChord(BoardAction.chordKey)
             return true
         }
-        guard let action = BoardAction.action(for: press, chord: nil) else {
+        guard let action = BoardAction.action(for: press, chord: nil, mode: board.mode) else {
             // Plain keys that do nothing are kept from the window, which would beep; ⌘ keys go to the menus.
             return !press.command && !press.control
         }
         if event.isARepeat, !Self.repeatable.contains(action) { return true }
+        if action == .goProject {
+            let projects = layout.projects
+            if let number = Int(press.letter), projects.indices.contains(number - 1) { jump(to: projects[number - 1].id) }
+            return true
+        }
         perform(action)
         return true
     }
@@ -739,7 +946,7 @@ final class BoardController: NSObject, NSWindowDelegate {
             board.typing = false
         case 36, 76, 125:
             board.typing = false
-            if focusIndex == nil { focusFirst() }
+            if focusedRow == nil { focusFirst() }
         case 123, 124, 126:
             return false
         case 51, 117:
@@ -752,7 +959,7 @@ final class BoardController: NSObject, NSWindowDelegate {
             board.filter = String((query + text).prefix(80))
         }
         pruneMarks()
-        if focusIndex == nil, board.filter != nil { focusFirst() }
+        if focusedRow == nil, board.filter != nil { focusFirst() }
         return true
     }
 
@@ -791,6 +998,12 @@ final class BoardController: NSObject, NSWindowDelegate {
     // MARK: Checks
 
     var frame: NSRect { window?.frame ?? .zero }
+
+    /// The window as small as it gets, or in the other appearance, for pictures. Nil puts it back.
+    func setTestLook(size: NSSize?, dark: Bool) {
+        window?.appearance = dark ? NSAppearance(named: .darkAqua) : nil
+        window?.setContentSize(size ?? NSSize(width: 1320, height: 820))
+    }
 
     func sendTestKey(_ text: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
         guard let window,
@@ -835,22 +1048,31 @@ struct BoardView: View {
 
     var body: some View {
         let layout = controller.layout
+        let zooming = board.mode == .zoom
+        let list = zooming ? controller.zoomList(layout) : ZoomList()
+        let statuses = zooming ? controller.statuses(layout) : [:]
         let visible = layout.lanes.filter { !board.hidden.contains($0.column) }
-        let rows = visible.flatMap(\.rows)
+        let rows = zooming ? list.chats.map(\.row) : visible.flatMap(\.rows)
         let focused = rows.first { $0.id == model.selectedID }
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(spacing: 0) {
-                topBar(shown: rows.count)
+                topBar(shown: rows.count, statuses: statuses.values.flatMap { $0 })
                 Rectangle().fill(colors.divider).frame(height: 1)
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        projectList(layout)
-                            .frame(width: geometry.size.width < 1050 ? 152 : 164)
+                        projectList(layout, leads: statuses.compactMapValues { $0.min { $0.rawValue < $1.rawValue } })
+                            // Zoom's list has icons and numbers beside the names.
+                            .frame(width: (geometry.size.width < 1050 ? 152 : 164) + (zooming ? 16 : 0))
                         Rectangle().fill(colors.divider).frame(width: 1)
-                        columns(visible, showsProjectNames: layout.selectedProject == nil, now: context.date)
-                            .background(colors.dark ? colors.surface : Color(white: 0.974))
-                            .onTapGesture { controller.focus(nil) }
-                        if board.peek, let focused {
+                        if zooming {
+                            ZoomView(controller: controller, list: list, board: board,
+                                     selectedID: model.selectedID, briefed: briefs.isEnabled, colors: colors, now: context.date)
+                        } else {
+                            columns(visible, showsProjectNames: layout.selectedProject == nil, now: context.date)
+                                .background(colors.dark ? colors.surface : Color(white: 0.974))
+                                .onTapGesture { controller.focus(nil) }
+                        }
+                        if !zooming, board.peek, let focused {
                             Rectangle().fill(colors.divider).frame(width: 1)
                             CockpitDetail(row: focused, evidence: model.evidence[focused.id]?.value,
                                           loading: !model.hasEvidence(focused.session),
@@ -867,17 +1089,17 @@ struct BoardView: View {
                     .overlay(alignment: .bottom) { bottomStack.padding(.bottom, 12) }
                 }
                 Rectangle().fill(colors.divider).frame(height: 1)
-                keyBar
+                if zooming { zoomKeyBar(list) } else { keyBar }
             }
         }
         .background(colors.surface)
         .overlay {
             if let palette = board.palette {
-                BoardPaletteView(palette: palette, items: controller.paletteItems(palette.query),
+                BoardPaletteView(palette: palette, mode: board.mode, items: controller.paletteItems(palette.query),
                                  context: paletteContext, colors: colors, searching: store.searchingHistory(in: .board),
                                  run: { controller.runPalette($0) }, close: { board.palette = nil })
             } else if board.showsHelp {
-                BoardHelpView(colors: colors, close: { board.showsHelp = false })
+                BoardHelpView(mode: board.mode, colors: colors, close: { board.showsHelp = false })
             }
         }
     }
@@ -890,11 +1112,12 @@ struct BoardView: View {
 
     // MARK: Top bar
 
-    private func topBar(shown: Int) -> some View {
+    private func topBar(shown: Int, statuses: [ZoomStatus]) -> some View {
         HStack(spacing: 12) {
             Text("Board")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(colors.primary)
+            modePicker
             if let filter = board.filter {
                 HStack(spacing: 6) {
                     Image(systemName: "line.3.horizontal.decrease").foregroundStyle(colors.secondary)
@@ -911,10 +1134,10 @@ struct BoardView: View {
                 .frame(height: 28)
                 .background(colors.inset, in: RoundedRectangle(cornerRadius: 7))
                 .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(board.typing ? colors.accent.opacity(0.6) : colors.divider) }
-            } else {
+            } else if board.mode == .columns {
                 barButton("Filter", key: "/", help: "Filter chats (/)") { controller.perform(.filter) }
             }
-            if !board.hidden.isEmpty {
+            if board.mode == .columns, !board.hidden.isEmpty {
                 let names = BoardColumn.allCases.filter { board.hidden.contains($0) }
                 Button { controller.perform(names[0].toggleAction) } label: {
                     Text(names.map(\.title).joined(separator: ", ") + " hidden")
@@ -925,11 +1148,40 @@ struct BoardView: View {
                 .help(names.map { "⇧\($0.rawValue + 1) shows \($0.title)" }.joined(separator: " · "))
             }
             Spacer(minLength: 8)
-            barButton("Commands", key: "⌘K", help: "Command palette (⌘K)") { controller.perform(.palette) }
-            barButton("Shortcuts", key: "?", help: "Keyboard shortcuts (?)") { controller.perform(.help) }
+            if board.mode == .zoom {
+                ZoomStatusBar(statuses: statuses, only: board.only, colors: colors) { controller.show(only: $0) }
+                ZoomDepthPicker(depth: board.depth, colors: colors) { controller.setDepth($0) }
+            } else {
+                barButton("Commands", key: "⌘K", help: "Command palette (⌘K)") { controller.perform(.palette) }
+                barButton("Shortcuts", key: "?", help: "Keyboard shortcuts (?)") { controller.perform(.help) }
+            }
         }
         .padding(.horizontal, 16)
         .frame(height: 46)
+    }
+
+    private var modePicker: some View {
+        HStack(spacing: 2) {
+            ForEach([BoardMode.zoom, .columns], id: \.self) { mode in
+                let on = board.mode == mode
+                Button { controller.switchMode(to: mode) } label: {
+                    Text(mode.title)
+                        .font(.system(size: 12, weight: on ? .semibold : .regular))
+                        .foregroundStyle(on ? colors.primary : colors.secondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background(on ? (colors.dark ? colors.divider : Color.white) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            KeyCap(key: "V", colors: colors).padding(.leading, 3).padding(.trailing, 4)
+        }
+        .padding(2)
+        .background(colors.inset, in: RoundedRectangle(cornerRadius: 7))
+        .fixedSize()
+        .help("Switch between List and Columns (V)")
     }
 
     private func barButton(_ title: String, key: String, help: String, action: @escaping () -> Void) -> some View {
@@ -960,36 +1212,104 @@ struct BoardView: View {
         .frame(height: 36)
     }
 
-    private func projectList(_ layout: BoardLayout) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func zoomKeyBar(_ list: ZoomList) -> some View {
+        HStack(spacing: 18) {
+            hint("Space", "Read here")
+            hint("↵", "Open chat")
+            hint("E", "Archive")
+            Spacer(minLength: 0)
+            if let status = zoomStatus(list) {
+                Text(status).font(.system(size: 11.5)).foregroundStyle(colors.secondary).lineLimit(1)
+            }
+            HStack(spacing: 4) {
+                barButton("Filter", key: "/", help: "Filter chats (/)") { controller.perform(.filter) }
+                barButton("All keys", key: "?", help: "Keyboard shortcuts (?)") { controller.perform(.help) }
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 36)
+    }
+
+    /// Why some chats show their own summary and no verdict yet.
+    private func zoomStatus(_ list: ZoomList) -> String? {
+        guard briefs.isEnabled else { return nil }
+        if let problem = briefs.problem { return "Codex can’t write verdicts now: \(problem)" }
+        let left = list.chats.filter { chat in
+            let session = chat.row.session
+            return briefs.updating.contains(session.id) || (chat.notes == nil && session.status != .working
+                && session.status != .unknown && session.detail != Session.linkDetail && !briefs.isCurrent(session))
+        }.count
+        return left == 0 ? nil : left == 1 ? "Codex is reading 1 chat" : "Codex is reading \(left) chats"
+    }
+
+    /// In Zoom the list always holds every project: a click goes to one, a dot says that it waits for you,
+    /// and the project of the chat you are on is lit.
+    private func zoomProjectButton(_ project: CockpitSection, number: Int, selected: Bool, lead: ZoomStatus) -> some View {
+        Button { controller.selectProject(project.id) } label: {
+            HStack(spacing: 8) {
+                ZoomStatusIcon(status: lead, size: 13, colors: colors)
+                Text(project.title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? colors.primary : colors.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if number <= 9 {
+                    Text("\(number)").font(.system(size: 11)).monospacedDigit().foregroundStyle(colors.tertiary).accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(selected ? colors.divider.opacity(0.7) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(project.title)
+        .accessibilityValue(lead.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(project.isFallback ? "\(project.title) chats without a project" : project.title)
+    }
+
+    private func projectList(_ layout: BoardLayout, leads: [String: ZoomStatus]) -> some View {
+        let selected = board.mode == .zoom ? controller.zoomProject(layout)?.id : layout.selectedProject?.id
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Projects")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(colors.secondary)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                KeyCap(key: "[", colors: colors)
-                KeyCap(key: "]", colors: colors)
+                if board.mode == .columns {
+                    KeyCap(key: "[", colors: colors)
+                    KeyCap(key: "]", colors: colors)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 32)
-            .help("Use [ and ] to switch projects")
-            projectButton(nil, selected: layout.selectedProject == nil,
-                          count: layout.projects.reduce(0) { $0 + $1.rows.count })
-                .padding(.horizontal, 8)
+            .help(board.mode == .zoom ? "Press a project’s number to go to it" : "Use [ and ] to switch projects")
+            if board.mode == .columns {
+                projectButton(nil, selected: layout.selectedProject == nil,
+                              count: layout.projects.reduce(0) { $0 + $1.rows.count })
+                    .padding(.horizontal, 8)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(layout.projects) { project in
-                            projectButton(project, selected: layout.selectedProject?.id == project.id,
-                                          count: project.rows.count)
-                                .id(project.id)
+                        ForEach(Array(layout.projects.enumerated()), id: \.element.id) { index, project in
+                            Group {
+                                if board.mode == .zoom {
+                                    zoomProjectButton(project, number: index + 1, selected: selected == project.id,
+                                                      lead: leads[project.id] ?? .seen)
+                                } else {
+                                    projectButton(project, selected: selected == project.id, count: project.rows.count)
+                                }
+                            }
+                            .id(project.id)
                         }
                     }
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
                 }
-                .onChange(of: layout.selectedProject?.id, initial: true) { _, id in
+                .onChange(of: selected, initial: true) { _, id in
                     if let id { proxy.scrollTo(id) }
                 }
             }
@@ -1318,6 +1638,7 @@ struct BoardKeys: View {
 
 private struct BoardPaletteView: View {
     let palette: BoardPalette
+    let mode: BoardMode
     let items: [BoardPaletteItem]
     let context: String?
     let colors: OverlayColors
@@ -1425,7 +1746,7 @@ private struct BoardPaletteView: View {
                 Text(title).font(.system(size: 13)).foregroundStyle(colors.primary)
                 Spacer(minLength: 12)
                 Text(action.group.rawValue).font(.system(size: 11)).foregroundStyle(colors.tertiary)
-                BoardKeys(keys: [action.keys[0]], colors: colors)
+                BoardKeys(keys: Array(action.keys(in: mode).prefix(1)), colors: colors)
             case let .project(_, title):
                 Image(systemName: "folder").foregroundStyle(colors.secondary)
                 Text(title).font(.system(size: 13)).foregroundStyle(colors.primary).lineLimit(1)
@@ -1457,6 +1778,7 @@ private struct BoardPaletteView: View {
 
 /// ?: every shortcut, from the same list the keys and the palette use.
 private struct BoardHelpView: View {
+    let mode: BoardMode
     let colors: OverlayColors
     let close: () -> Void
 
@@ -1510,11 +1832,11 @@ private struct BoardHelpView: View {
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.6)
                 .foregroundStyle(colors.secondary)
-            ForEach(BoardAction.allCases.filter { $0.group == group }) { action in
+            ForEach(BoardAction.allCases.filter { $0.group == group && $0.isAvailable(in: mode) }) { action in
                 HStack(spacing: 10) {
-                    Text(action.title).font(.system(size: 12.5)).foregroundStyle(colors.body)
+                    Text(action.title(in: mode)).font(.system(size: 12.5)).foregroundStyle(colors.body)
                     Spacer(minLength: 10)
-                    BoardKeys(keys: action.keys, colors: colors)
+                    BoardKeys(keys: action.keys(in: mode), colors: colors)
                 }
                 .frame(height: 22)
             }

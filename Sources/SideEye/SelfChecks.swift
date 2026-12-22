@@ -2268,6 +2268,7 @@ enum SelfChecks {
         precondition(model.grouping == .app)
         checkProjects(now: now)
         checkBriefs(now: now)
+        checkZoom(now: now)
         checkBoard(now: now)
     }
 
@@ -2351,16 +2352,30 @@ enum SelfChecks {
         precondition(action(Press(code: 34, text: "i"), chord: "g") == .goIdle)
         precondition(action(Press(code: 7, text: "x"), chord: "g") == nil)
         // Every command has a key, and no two share one: Esc alone does two things, in turn.
-        var seen: [String: BoardAction] = [:]
-        for command in BoardAction.allCases {
-            precondition(!command.keys.isEmpty, "\(command) needs a key")
-            for keys in command.keys {
-                let name = keys.joined(separator: " ")
-                if let other = seen[name], !(Set([other, command]) == [.escape, .clearMarks]) {
-                    preconditionFailure("\(other) and \(command) share \(name)")
+        for mode in [BoardMode.columns, .zoom] {
+            var seen: [String: BoardAction] = [:]
+            for command in BoardAction.allCases where command.isAvailable(in: mode) {
+                precondition(!command.keys(in: mode).isEmpty, "\(command) needs a key")
+                for keys in command.keys(in: mode) {
+                    let name = keys.joined(separator: " ")
+                    if let other = seen[name], !(Set([other, command]) == [.escape, .clearMarks]) {
+                        preconditionFailure("\(other) and \(command) share \(name)")
+                    }
+                    seen[name] = command
                 }
-                seen[name] = command
             }
+        }
+        // Zoom's own keys, and those it shares with the columns.
+        func zoomed(_ press: Press, chord: String? = nil) -> BoardAction? {
+            BoardAction.action(for: press, chord: chord, mode: .zoom)
+        }
+        precondition(zoomed(Press(code: 124, text: "")) == .deeper && zoomed(Press(code: 123, text: "")) == .shallower)
+        precondition(action(Press(code: 124, text: "")) == .moveRight && action(Press(code: 124, text: "", shift: true)) == nil)
+        precondition(zoomed(Press(code: 21, text: "4")) == .goProject && zoomed(Press(code: 45, text: "N", shift: true)) == .onlyWaiting)
+        precondition(zoomed(Press(code: 18, text: "!", shift: true)) == nil, "The list has no columns to hide")
+        precondition(zoomed(Press(code: 13, text: "w"), chord: "g") == .goWorking, "G W works in both views")
+        for (code, text) in [(14, "e"), (9, "v"), (38, "j"), (45, "n"), (3, "f"), (49, " ")] as [(UInt16, String)] {
+            precondition(zoomed(Press(code: code, text: text)) == action(Press(code: code, text: text)), "\(text) should do the same in both")
         }
         // The palette's matching.
         precondition(BoardAction.score("arch", "Archive 2 chats") == 0)
@@ -2402,6 +2417,17 @@ enum SelfChecks {
         let legacy = #"{"chats":{"old":{"headline":"h","story":"s","now":"n","soWhat":"w","basis":"b","updated":0}}}"#
         let saved = try! JSONDecoder().decode(BriefMemory.self, from: Data(legacy.utf8))
         precondition(saved.chats["old"]?.headline == "h" && saved.chats["old"]?.topic == nil)
+        precondition(saved.chats["old"]?.notes == nil, "A brief from before Zoom has no notes, so it is written again")
+        let withNotes = #"{"type":"item.completed","item":{"type":"agent_message","text":"{\"topic\":\"t\",\"headline\":\"h\",\"story\":\"s\",\"now\":\"\",\"so_what\":\"w\",\"notes\":NOTES}"}}"#
+        func parsed(_ notes: String) -> ChatBrief.Answer? {
+            let line = withNotes.replacingOccurrences(of: "NOTES", with: notes.replacingOccurrences(of: "\"", with: "\\\""))
+            guard case .answer(let answer) = CodexBriefRunner.parse(Data(line.utf8)) else { return nil }
+            return answer
+        }
+        let full = parsed(#"{"verdict":"Pushed, not merged","line":"Two tests still fail","key":"Two tests","reach":"pushed","done":[],"watch":[{"head":"a","detail":"b","stuck":true}],"picture":{"kind":"none","title":"","unit":"","rows":[]},"answers":["Merge it"]}"#)
+        precondition(full?.notes?.verdict == "Pushed, not merged" && full?.notes?.reach == .pushed && full?.notes?.isStuck == true)
+        precondition(parsed(#"{"verdict":1}"#)?.headline == "h" && parsed(#"{"verdict":1}"#)?.notes == nil,
+                     "Notes Side Eye can't read must not cost the brief")
         precondition(CodexBriefRunner.parse(Data(#"{"type":"turn.started"}"#.utf8)) == nil)
         precondition(CodexBriefRunner.tidy("First part is here. Second part runs on and on.", 30) == "First part is here.")
         precondition(CodexBriefRunner.tidy("One long sentence with no end in sight", 20) == "One long sentence w…")
@@ -2420,13 +2446,111 @@ enum SelfChecks {
         var evidence = SessionEvidence(latestRequest: "Fix the pill", latestOutcome: "Fixed")
         evidence.activityContext = SessionEvidence.codexCompletion
         evidence.earlierRequests = ["Start the sidebar"]
+        evidence.earlierReplies = ["The sidebar is up"]
         let request = BriefRequest(session: finished, evidence: evidence, previous: brief)
-        for field in ["previous brief", "earlier requests, oldest first", "latest request", "latest reply", "side-eye"] {
+        for field in ["previous brief", "earlier requests, oldest first", "earlier replies, oldest first", "latest request", "latest reply", "side-eye"] {
             precondition(request.input.contains(field), field)
         }
         precondition(!request.input.contains("live activity") && !request.input.contains("finished its turn"))
         evidence.activityContext = "Codex reports that the latest turn failed."
         precondition(BriefRequest(session: finished, evidence: evidence, previous: brief).input.contains("failed"))
+    }
+
+    /// Zoom: what Codex's notes may claim, which chats wait for you, and the order of the list.
+    @MainActor private static func checkZoom(now: Date) {
+        typealias Row = ChatNotes.Picture.Row
+        let source = "Moved 1,626 of 1,900 mails, two checks failed, 40% to 90% after 12 runs"
+        var notes = ChatNotes(verdict: "Import stopped at `1,626` mails.", line: "Two checks failed after 12 runs", key: "two checks",
+                              reach: .made, done: [.init(head: "Imported", detail: "1626 mails"), .init(head: "Made up", detail: "77 mails")],
+                              watch: [.init(head: "Failed checks", detail: "2 checks", stuck: false)], answers: ["Run again"])
+        var checked = notes.checked(against: source)
+        precondition(checked.verdict == "Import stopped at 1,626 mails" && checked.key == "two checks")
+        precondition(checked.done.map(\.head) == ["Imported"], "A number the chat doesn't have takes its point out")
+        precondition(checked.watch.count == 1, "Numbers written as words count")
+        precondition(checked.answers.isEmpty, "Answers need something to settle")
+        notes.watch[0].stuck = true
+        notes.answers = ["Run again", "Skip them", "Call 555"]
+        checked = notes.checked(against: source)
+        precondition(checked.answers == ["Run again", "Skip them"] && checked.key.isEmpty, "Bold words must not favour an option")
+        for empty in ["Ready for review", "Waiting on your choice", "No details provided", "Recommendation made",
+                      "No concrete progress is recorded", ""] {
+            precondition(ChatNotes.fitsAnyChat(empty), empty)
+        }
+        for real in ["Pushed, not merged", "Two drafts await your choice", "On hold, four blockers", "Order ready for Codex"] {
+            precondition(!ChatNotes.fitsAnyChat(real), real)
+        }
+        notes.verdict = "Done in 9 days"
+        precondition(notes.checked(against: source).verdict.isEmpty)
+        func kept(_ kind: ChatNotes.Picture.Kind, _ rows: [Row]) -> Bool {
+            notes.picture = .init(kind: kind, title: "", unit: "%", rows: rows)
+            return notes.checked(against: source).picture.kind == kind
+        }
+        precondition(kept(.compare, [Row(label: "Before", value: 40, of: 100), Row(label: "After", value: 90, of: 100)]))
+        precondition(!kept(.compare, [Row(label: "Before", value: 90, of: 100), Row(label: "After", value: 90, of: 100)]), "Alike shows nothing")
+        precondition(!kept(.compare, [Row(label: "Before", value: 41, of: 100), Row(label: "After", value: 90, of: 100)]), "41 is made up")
+        precondition(!kept(.compare, [Row(label: "Before", value: 40, of: 100), Row(label: "After", value: 90)]), "One scale for all bars")
+        precondition(kept(.checks, [Row(label: "Read", ok: true), Row(label: "Write", ok: true), Row(label: "Ship", ok: false)]))
+        precondition(!kept(.checks, [Row(label: "Read", ok: true), Row(label: "Write", ok: true), Row(label: "Ship", ok: true)]))
+
+        func chat(_ id: String, _ status: SessionStatus, unread: Bool = false, stuck: Bool = false, open: Bool = false,
+                  project: String = "a") -> ZoomChat {
+            let session = Session(id: id, source: .codex, title: id, status: status, updatedAt: now, route: .url("https://example.com"))
+            let row = SessionRow(session: session, needsReview: unread)
+            return ZoomChat(row: row, projectID: project, project: project, copy: BoardCardCopy(row: row, brief: nil),
+                            notes: ChatNotes(verdict: id, watch: stuck || open ? [.init(head: "h", detail: "d", stuck: stuck)] : [],
+                                             answers: ["Go"]), story: nil)
+        }
+        precondition(chat("x", .needsInput).needsYou && chat("x", .ready, stuck: true).needsYou && chat("x", .idle, stuck: true).needsYou)
+        precondition(!chat("x", .working, stuck: true).needsYou && chat("x", .working, stuck: true).answers.isEmpty,
+                     "An agent at work has your answer already")
+        // Without a verdict the chat's own words stand in, and it still waits for you.
+        let untitled = Session(id: "u", source: .codex, title: "Rounding", status: .ready, updatedAt: now, route: .url("https://example.com"))
+        let bare = ChatNotes(watch: [.init(head: "Pick one", detail: "Round up or down", stuck: true)], answers: ["Round up"])
+        let wordless = ZoomChat(row: SessionRow(session: untitled, needsReview: false), projectID: "a", project: "a",
+                                copy: BoardCardCopy(row: SessionRow(session: untitled, needsReview: false), brief: nil), notes: bare, story: nil)
+        precondition(!bare.isBlank && ChatNotes().isBlank && wordless.needsYou && wordless.answers == ["Round up"] && wordless.verdict == "Rounding")
+        let echo = ZoomChat(row: SessionRow(session: untitled, needsReview: false), projectID: "a", project: "a",
+                            copy: BoardCardCopy(row: SessionRow(session: untitled, needsReview: false), brief: nil),
+                            notes: ChatNotes(verdict: "Rounding underway"), story: nil)
+        precondition(echo.verdict == "Rounding", "A verdict that only repeats the chat's name is not shown beside it")
+        precondition(chat("x", .ready, open: true).status == .toCheck && chat("x", .ready).status == .seen
+                     && chat("x", .ready, unread: true).status == .new && chat("x", .idle).status == .seen
+                     && chat("x", .ready, unread: true, open: true).status == .toCheck
+                     && chat("x", .working, open: true).status == .working && chat("x", .needsInput).status == .needsYou)
+        func subject(_ title: String, _ verdict: String) -> String {
+            let session = Session(id: "s", source: .codex, title: title, status: .ready, updatedAt: now, route: .url("https://example.com"))
+            let row = SessionRow(session: session, needsReview: false)
+            return ZoomChat(row: row, projectID: "a", project: "a", copy: BoardCardCopy(row: row, brief: nil),
+                            notes: ChatNotes(verdict: verdict), story: nil).subject
+        }
+        precondition(subject("Release notes review", "Reviewing the release notes") == "", "The verdict has said the name")
+        precondition(subject("Running a second test server", "Starting a second test server") == "", "Nor does one other word help")
+        precondition(subject("Invoice rounding", "Migration ready") == "Invoice rounding"
+                     && subject("Search speed", "Search answers in 120 ms") == "Search speed")
+        func section(_ id: String) -> CockpitSection { CockpitSection(id: id, title: id, counts: "", lead: .quiet, rows: []) }
+        let a = [chat("read", .ready), chat("new", .ready, unread: true), chat("stuck", .ready, stuck: true)]
+        let b = [chat("asks", .needsInput, project: "b"), chat("busy", .working, project: "b")]
+        let projects = [(section("a"), a), (section("b"), b)]
+        func ids(only: ZoomStatus? = nil, matching: Set<String>? = nil) -> [[String]] {
+            ZoomList.make(projects, only: only, matching: matching).sections.map { $0.chats.map(\.id) }
+        }
+        precondition(ids() == [["stuck", "new", "read"], ["asks", "busy"]], "\(ids())")
+        precondition(ids(only: .needsYou) == [["stuck"], ["asks"]] && ids(only: .working) == [["busy"]])
+        precondition(ids(matching: ["busy", "read"]) == [["read"], ["busy"]])
+        precondition(ids(only: .needsYou, matching: ["busy", "read"]).isEmpty)
+        precondition(ZoomList.make(projects, only: .needsYou).hidden == 3 && ZoomList.make(projects).hidden == 0)
+        precondition(ZoomDepth.verdict.stepped(-1) == .verdict && ZoomDepth.line.stepped(1) == .all && ZoomDepth.all.stepped(1) == .all)
+
+        // Notes count while they are about the current turn, which for a working chat is any time since it began.
+        let defaults = UserDefaults(suiteName: "side-eye.zoom-self-test.\(UUID().uuidString)")
+        precondition(BoardModel(defaults: defaults, briefed: true).mode == .zoom && BoardModel(defaults: defaults).mode == .columns)
+        let model = BoardModel(defaults: defaults, briefed: true)
+        model.mode = .columns
+        model.depth = .line
+        model.only = .needsYou
+        let again = BoardModel(defaults: defaults, briefed: true)
+        precondition(again.mode == .columns && again.depth == .line && again.only == nil,
+                     "The board remembers its view, and opens with every chat in it")
     }
 
     private static func checkProjects(now: Date) {
@@ -3209,25 +3333,102 @@ enum SelfChecks {
                     headline: "Awaiting approval for migration 0042",
                     story: "You asked Claude why EUR invoices with a discount came out a cent off. It found the amount was rounded twice, once per line item and again on the total, moved rounding to the total only, and wrote migration 0042 to recompute stored totals.",
                     now: "Claude is paused before running migration 0042 against the staging database.",
-                    so_what: "Approve the staging migration to correct the totals.", topic: "Invoice rounding"))
+                    so_what: "Approve the staging migration to correct the totals.", topic: "Invoice rounding",
+                    notes: sampleNotes("billing")))
             case "onboarding":
                 return .brief(.init(
                     headline: "Two welcome messages still need a decision",
                     story: "Codex rewrote the onboarding screens with the shorter copy from the doc and kept the layout as it was.",
                     now: "The agent has finished its turn.",
-                    so_what: "Choose the shorter or longer greeting for each screen.", topic: "Welcome screen copy"))
+                    so_what: "Choose the shorter or longer greeting for each screen.", topic: "Welcome screen copy",
+                    notes: sampleNotes("onboarding")))
             case "graph":
                 return .brief(.init(
                     headline: "People and topics render, links still missing",
                     story: "The graph lays out people and topics from the world model.",
                     now: "The links between topics still need to be drawn.",
-                    so_what: "Check the layout before adding connections.", topic: "World model graph"))
+                    so_what: "Check the layout before adding connections.", topic: "World model graph",
+                    notes: sampleNotes("graph")))
             default:
                 let line = request.session.stateSummary ?? "Nothing new since the last turn."
                 return .brief(.init(headline: String(line.prefix(60)), story: line, now: line,
-                                    so_what: "Nothing for you to do."))
+                                    so_what: "Nothing for you to do.", notes: sampleNotes(request.session.id)))
             }
         })
+    }
+
+    /// Notes as Codex might write them. Chats without any here show what Zoom does with an older brief.
+    nonisolated private static func sampleNotes(_ id: String) -> ChatNotes? {
+        typealias Row = ChatNotes.Picture.Row
+        switch id {
+        case "billing":
+            return ChatNotes(
+                verdict: "Migration ready, needs your go", line: "It rewrites the stored totals of every discounted invoice", key: "stored totals",
+                reach: .made,
+                done: [.init(head: "Found the cause", detail: "Discounted invoices were rounded once per line and again on the total."),
+                       .init(head: "Moved the rounding", detail: "Only the total is rounded now, and the invoice tests cover it.")],
+                watch: [.init(head: "Approve the migration", detail: "Claude waits before it runs the rounding migration on the staging database.", stuck: true),
+                        .init(head: "No way back yet", detail: "The old totals are not saved before they are rewritten.", stuck: false)],
+                picture: .init(kind: .checks, title: "Rounding fix", unit: "", rows: [
+                    Row(label: "Rounding moved", ok: true), Row(label: "Migration written", ok: true), Row(label: "Run on staging", ok: false)]),
+                answers: ["Run it on staging", "Save old totals first"])
+        case "onboarding":
+            return ChatNotes(
+                verdict: "Copy is in, two strings open", line: "Both greetings still have a shorter and a longer version", key: "Both greetings",
+                reach: .pushed,
+                done: [.init(head: "Shorter copy", detail: "Every welcome screen uses the text from the doc, with the layout as it was.")],
+                watch: [.init(head: "Pick two greetings", detail: "The first and the last screen each have two versions.", stuck: true)],
+                answers: ["Use the shorter ones", "Use the longer ones"])
+        case "graph":
+            return ChatNotes(
+                verdict: "People and topics show, links don’t", line: "Topics are not connected to each other yet", key: "not connected",
+                reach: .made,
+                done: [.init(head: "People and topics", detail: "Both render from the world model and can be moved.")],
+                watch: [.init(head: "Links between topics", detail: "The edges are missing, so the graph shows no relations.", stuck: false)],
+                picture: .init(kind: .checks, title: "Graph view", unit: "", rows: [
+                    Row(label: "People", ok: true), Row(label: "Topics", ok: true), Row(label: "Links between topics", ok: false)]))
+        case "usage":
+            return ChatNotes(verdict: "Antigravity quotas are live", line: "They show what is used, with reset times", key: "", reach: .live,
+                             done: [.init(head: "Usage tab", detail: "Antigravity sits next to the other apps, with the time each quota resets.")])
+        case "search":
+            return ChatNotes(
+                verdict: "Search answers in 120 ms", line: "The new index is not built on the server yet", key: "not built", reach: .pushed,
+                done: [.init(head: "New index", detail: "Queries read one index and no longer scan every page.")],
+                watch: [.init(head: "Build the index first", detail: "Without it the old, slow path still runs on the server.", stuck: false)],
+                picture: .init(kind: .compare, title: "Time to answer", unit: "ms", rows: [Row(label: "Before", value: 900), Row(label: "Now", value: 120)]))
+        case "import":
+            return ChatNotes(
+                verdict: "274 contacts have no email", line: "The import stopped there and moved the other 1,626", key: "stopped", reach: .made,
+                done: [.init(head: "Contacts moved", detail: "1,626 of 1,900 contacts are in, without duplicates.")],
+                watch: [.init(head: "Contacts without an email", detail: "Rocky matches people by email, so these 274 need a rule.", stuck: true)],
+                picture: .init(kind: .compare, title: "Contacts", unit: "", rows: [
+                    Row(label: "Moved", value: 1_626, of: 1_900), Row(label: "Without an email", value: 274, of: 1_900)]),
+                answers: ["Skip them", "Match by name"])
+        case "names":
+            return ChatNotes(verdict: "Three names to consider", line: "None of them was checked for a free domain", key: "free domain", reach: .nothing,
+                             done: [.init(head: "Shortlist", detail: "Three short names that read well next to Rocky.")],
+                             watch: [.init(head: "Domains", detail: "Nobody looked up whether they are free.", stuck: false)])
+        default:
+            return nil
+        }
+    }
+
+    /// More chats for Zoom's check, so its list is longer than the window.
+    static func zoomFixtures(now: Date) -> [Session] {
+        func chat(_ id: String, _ source: Source, _ title: String, _ folder: String, ago: TimeInterval, _ summary: String) -> Session {
+            Session(id: id, source: source, title: title, detail: folder, status: .ready, updatedAt: now.addingTimeInterval(-ago),
+                    route: .url("https://example.com"), activityID: id + "-1", completedAt: now.addingTimeInterval(-ago), stateSummary: summary)
+        }
+        return [
+            chat("search", .codex, "Search speed", "doppelganger-web", ago: 1_200, "Search answers in 120 ms, down from 900 ms, on a pushed branch."),
+            chat("import", .claude, "Contact import", "Terminal  ·  rocky", ago: 1_500, "1,626 of 1,900 contacts moved; 274 have no email and wait for a rule."),
+            chat("names", .grok, "Product names", "", ago: 1_800, "Three names are left on the shortlist."),
+            chat("flaky", .codex, "Flaky tests", "doppelganger-api", ago: 2_100, "The login test waits for the page now and passed ten times in a row."),
+            chat("export", .claude, "Export layout", "Terminal  ·  doppelganger-web", ago: 2_400, "The export keeps its columns on narrow pages."),
+            chat("keys", .codex, "Shortcut conflicts", "side-eye", ago: 2_700, "Two shortcuts that other apps use were moved."),
+            chat("icons", .cursor, "Icon set", "side-eye", ago: 3_000, "The new icons replace all of the old ones."),
+            chat("digestmail", .codex, "Morning digest", "rocky", ago: 3_300, "The digest goes out at seven and skips empty days."),
+        ]
     }
 
     /// `--cockpit-check`: opens the cockpit on sample chats from several repos, drives it with keys, and
@@ -3405,6 +3606,8 @@ enum SelfChecks {
 
         Task {
             precondition(NSApp.activationPolicy() == .accessory, "Side Eye starts as a menu-bar app")
+            precondition(board.board.mode == .zoom, "With briefs on, the board opens in Zoom")
+            board.board.mode = .columns
             board.show(activate: false)
             precondition(board.isShowing && NSApp.activationPolicy() == .regular,
                          "The open board should give Side Eye a Dock icon")
@@ -3605,12 +3808,155 @@ enum SelfChecks {
             precondition(opened.last == "harbor" && board.board.palette == nil && board.model.selectedID == nil,
                          "A history match has no card to focus. Return should open it directly")
 
+            await checkZoomWindow(board, store: store, previewDirectory: previewDirectory)
+
             board.close()
             precondition(!board.isShowing && NSApp.activationPolicy() == .accessory,
                          "Closing the board should take the Dock icon away again")
             print("Board checks passed.")
             NSApp.terminate(nil)
         }
+    }
+
+    /// Zoom: the same board as one list. Drives it with its keys and measures where the rows end up.
+    private static func checkZoomWindow(_ board: BoardController, store: SessionStore, previewDirectory: URL?) async {
+        let now = Date()
+        let fixtures = cockpitFixtures(now: now) + zoomFixtures(now: now)
+        store.ingest(fixtures)
+        for id in ["usage", "keys", "icons"] { if let session = fixtures.first(where: { $0.id == id }) { store.markRead(session) } }
+        var answered: [String] = []
+        board.onAnswer = { answered.append($0 + "|" + $1.id) }
+        func settle(_ name: String? = nil) async {
+            try? await Task.sleep(for: .milliseconds(420))
+            if let name, let previewDirectory { board.render(to: previewDirectory.appendingPathComponent("zoom-\(name).png")) }
+        }
+        func top(_ id: String) -> CGFloat { board.zoomFrames.rows[id]?.minY ?? .nan }
+        func ids() -> [String] { board.zoomList().chats.map(\.id) }
+
+        board.sendTestKey("v", code: 9)
+        precondition(board.board.mode == .zoom, "V should switch to Zoom")
+        for _ in 0..<120 where fixtures.contains(where: { !board.briefs.isCurrent($0) }) { try? await Task.sleep(for: .milliseconds(50)) }
+        board.focus(ids()[0])
+        await settle("verdicts")
+        let list = board.zoomList()
+        precondition(list.chats.count == fixtures.count && Set(list.chats.filter(\.needsYou).map(\.id)) == ["billing", "onboarding", "import"],
+                     "\(list.chats.filter(\.needsYou).map(\.id))")
+        precondition(list.chats.first { $0.id == "import" }?.verdict == "274 contacts have no email")
+        precondition(list.chats.first { $0.id == "sync" }?.verdict.contains("90 days") == true, "Without notes a chat shows its summary")
+
+        // ↓ and ↑ walk every chat in order, whatever its project.
+        var walked = [ids()[0]]
+        for _ in 1..<fixtures.count { board.sendTestKey("\u{f701}", code: 125); walked.append(board.model.selectedID ?? "") }
+        precondition(walked == ids(), "↓ should walk the whole list: \(walked)")
+        await settle()
+        let last = board.zoomFrames.rows[walked.last!]!
+        precondition(last.maxY <= board.zoomFrames.height + 1 && last.minY > 0, "The last chat should be in view: \(last)")
+
+        // Space opens one chat all the way. The others stay as they are.
+        board.focus("import")
+        await settle()
+        board.sendTestKey(" ", code: 49)
+        precondition(board.board.depth(of: "import") == .all && board.board.depth(of: "graph") == .verdict)
+        await settle("one-open")
+        // ↓ takes the depth along, so you can read on.
+        board.sendTestKey("j", code: 38)
+        let next = board.model.selectedID!
+        precondition(next != "import" && board.board.depth(of: next) == .all && board.board.depth(of: "import") == .verdict)
+        board.sendTestKey("\u{1b}", code: 53)
+        precondition(board.board.ownDepth.isEmpty && board.model.selectedID == next, "Esc should close what was opened")
+
+        // → shows more of every chat and ← less. The row you are on holds its place meanwhile.
+        board.focus("import")
+        await settle()
+        for (text, depth, name) in [("\u{f703}", ZoomDepth.line, "line"), ("\u{f703}", .all, "full"),
+                                    ("\u{f702}", .line, nil), ("\u{f702}", .verdict, nil)] as [(String, ZoomDepth, String?)] {
+            // Away from both ends, where there is room to hold it.
+            let before = top("import"), scrolled = board.zoomFrames.rows[ZoomView.whole]!.minY
+            board.sendTestKey(text, code: text == "\u{f703}" ? 124 : 123)
+            precondition(board.board.depth == depth && ids().allSatisfy { board.board.depth(of: $0) == depth })
+            await settle(name)
+            let after = top("import"), whole = board.zoomFrames.rows[ZoomView.whole]!
+            print("Zoom \(board.board.depth.title): the selected row went from \(Int(before)) to \(Int(after)) pt")
+            let room = whole.minY < -1 && whole.maxY > board.zoomFrames.height + 1
+            precondition(scrolled >= -8 || !room || abs(after - before) < 3, "The selected row should hold its place")
+        }
+
+        // ⇧N leaves what needs you, with its answers, and brings the rest back.
+        func toggleWaiting() { board.sendTestKey("N", code: 45, flags: .shift) }
+        toggleWaiting()
+        precondition(Set(ids()) == ["billing", "onboarding", "import"], "⇧N should leave what needs you: \(ids())")
+        precondition(board.statuses(board.layout).values.joined().count { $0 == .needsYou } == 3, "The counts are of every project")
+        await settle("needs-you")
+        // A click on a count does the same for any status, and on another one changes over to it.
+        board.show(only: .working)
+        precondition(!ids().isEmpty && board.zoomList().chats.allSatisfy { $0.status == .working })
+        await settle("working")
+        board.show(only: .working)
+        precondition(ids().count == fixtures.count)
+
+        // Dark, and in the smallest window: nothing may be wider than its place.
+        board.setTestLook(size: nil, dark: true)
+        board.setDepth(.line)
+        await settle("dark")
+        board.setTestLook(size: NSSize(width: 860, height: 520), dark: false)
+        for depth in ZoomDepth.allCases {
+            board.setDepth(depth)
+            await settle(depth == .line ? "small" : nil)
+            precondition(board.zoomFrames.rows.values.allSatisfy { $0.minX >= 0 && $0.maxX <= 860 - 168 },
+                         "Rows should fit the smallest window")
+        }
+        board.setDepth(.verdict)
+        board.setTestLook(size: nil, dark: false)
+        await settle()
+
+        // Numbers go to a project, and its heading comes to the top where the list is long enough.
+        let projects = board.layout.projects
+        for (index, code) in [18, 19, 20].enumerated() where index < projects.count {
+            board.sendTestKey(String(index + 1), code: UInt16(code))
+            precondition(board.zoomProject(board.layout)?.id == projects[index].id, "\(index + 1) should go to \(projects[index].title)")
+        }
+        await settle("project")
+        board.sendTestKey("]", code: 30)
+        precondition(board.zoomProject(board.layout)?.id == projects[3 % projects.count].id, "] should go to the next project")
+
+        // Space opens a chat all the way; E archives it and opens the next one as far; Z brings it back.
+        board.focus("search")
+        board.sendTestKey(" ", code: 49)
+        precondition(board.board.depth(of: "search") == .all)
+        let place = ids().firstIndex(of: "search")!
+        board.sendTestKey("e", code: 14)
+        await settle()
+        precondition(!ids().contains("search") && board.model.selectedID == ids()[min(place, ids().count - 1)]
+                     && board.board.depth(of: board.model.selectedID!) == .all, "Archiving should go on to the next chat, as open")
+        board.sendTestKey("z", code: 6)
+        await settle()
+        precondition(ids().contains("search"), "Z should bring it back")
+        board.sendTestKey("\u{1b}", code: 53)
+
+        // An answer leaves with its chat. / searches verdicts. ⌘K knows the list's commands.
+        board.answer("Skip them", store.session(id: "import").map { SessionRow(session: $0, needsReview: true) }!)
+        precondition(answered == ["Skip them|import"] && board.model.selectedID == "import")
+        board.sendTestKey("/", code: 44)
+        for character in "no email" { board.sendTestKey(String(character), code: 0) }
+        precondition(ids() == ["import"], "/ should search the verdicts: \(ids())")
+        await settle("filter")
+        board.sendTestKey("\u{1b}", code: 53)
+        precondition(board.paletteItems("show only").first == .action(.onlyWaiting, title: "Show only chats that need you"))
+        precondition(board.paletteItems("more").contains(.action(.deeper, title: "More of every chat")))
+        precondition(!board.paletteItems("idle").contains { if case .action(.toggleIdle, _) = $0 { return true }; return false })
+        board.sendTestKey("?", code: 44, flags: .shift)
+        await settle("help")
+        board.sendTestKey("\u{1b}", code: 53)
+
+        // N walks what waits for you first. V goes back to the columns with the same chat.
+        board.focus(nil)
+        var asked: [String] = []
+        for _ in 0..<3 { board.sendTestKey("n", code: 45); asked.append(board.model.selectedID ?? "") }
+        precondition(Set(asked) == ["billing", "onboarding", "import"], "N should walk what needs you first: \(asked)")
+        let selected = board.model.selectedID
+        board.sendTestKey("v", code: 9)
+        precondition(board.board.mode == .columns && board.model.selectedID == selected)
+        print("Zoom checks passed.")
     }
 
     static func checkOverlay(_ overlay: OverlayController, store: SessionStore, missing: [Shortcut]) {
@@ -3839,11 +4185,22 @@ enum SelfChecks {
 
     /// `--brief-check`: has the real Codex CLI brief the newest chats from each app on this Mac and prints
     /// what it wrote and how long it took. Chat text goes to OpenAI, as when briefs are on. Nothing is saved.
+    /// With a count of 0 it asks Codex nothing and draws copies of the briefs Side Eye has saved.
     @MainActor static func checkLiveBriefs() {
         let defaults = UserDefaults(suiteName: "side-eye.brief-live-check.\(UUID().uuidString)")
         defaults?.set(true, forKey: CodexBriefs.preferenceKey)
-        let briefs = CodexBriefs(file: nil, defaults: defaults)
         let count = Int(ProcessInfo.processInfo.environment["SIDE_EYE_BRIEF_COUNT"] ?? "") ?? 3
+        /// A copy, so the file of the Side Eye that is running stays as it is.
+        func copied(_ file: URL?) -> URL? {
+            guard count == 0, let file else { return nil }
+            let copy = FileManager.default.temporaryDirectory.appending(path: "side-eye-check-\(UUID().uuidString).json")
+            return (try? FileManager.default.copyItem(at: file, to: copy)) == nil ? nil : copy
+        }
+        let files = [copied(CodexBriefs.defaultFile), copied(ProjectSorter.defaultFile)]
+        let briefs = count == 0 ? CodexBriefs(file: files[0], defaults: defaults, ask: { _ in
+            try? await Task.sleep(for: .seconds(60))
+            return .failed("not asked")
+        }) : CodexBriefs(file: nil, defaults: defaults)
         Task {
             let sessions = await Task.detached {
                 CodexProvider().scan(includeAutomationRuns: false) + ClaudeProvider().scan().filter { $0.isSubchat != true }
@@ -3854,22 +4211,51 @@ enum SelfChecks {
                 .sorted { $0.updatedAt > $1.updatedAt }
             var picked: [Session] = []
             for source in Source.allCases { if let first = newest.first(where: { $0.source == source }) { picked.append(first) } }
-            picked = Array(picked.sorted { $0.updatedAt > $1.updatedAt }.prefix(count))
+            picked.sort { $0.updatedAt > $1.updatedAt }
+            // Asked for more than there are apps: the next newest chats, whatever their app.
+            let first = Set(picked.map(\.id))
+            picked = Array((picked + newest.filter { !first.contains($0.id) }).prefix(count == 0 ? 60 : count))
             let started = Date()
-            briefs.refresh(picked, all: true)
-            while !briefs.updating.isEmpty || picked.contains(where: { briefs.brief(for: $0.id) == nil && briefs.problem == nil }) {
+            if count > 0 { briefs.refresh(picked, all: true) }
+            while count > 0, !briefs.updating.isEmpty || picked.contains(where: { briefs.brief(for: $0.id) == nil && briefs.problem == nil }) {
                 try? await Task.sleep(for: .milliseconds(250))
                 if Date().timeIntervalSince(started) > 400 { break }
             }
-            for session in picked {
+            for session in picked where count > 0 {
                 print("\n== \(session.source.name) · \(session.title) · \(session.status.rawValue)")
                 if let brief = briefs.brief(for: session.id) {
                     print("headline: \(brief.headline)\nstory: \(brief.story)\nnow: \(brief.now)\nso what: \(brief.soWhat)")
+                    if let notes = brief.notes {
+                        print("verdict: \(notes.verdict)\nline: \(notes.line) [\(notes.key)]\nreach: \(notes.reach.label)")
+                        for point in notes.done { print("done: \(point.head): \(point.detail)") }
+                        for point in notes.watch { print("\(point.stuck ? "needs you" : "look out"): \(point.head): \(point.detail)") }
+                        if !notes.answers.isEmpty { print("answers: \(notes.answers.joined(separator: " / "))") }
+                        for row in notes.picture.rows {
+                            print("picture \(notes.picture.kind.rawValue): \(notes.picture.title): \(row)")
+                        }
+                    }
                 } else {
                     print("no brief: \(briefs.problem ?? "unknown")")
                 }
             }
             print("\nBriefed \(picked.count) chats in \(Int(Date().timeIntervalSince(started))) s.")
+            // The same chats as Zoom draws them, when there is somewhere to put the pictures.
+            if let path = ProcessInfo.processInfo.environment["SIDE_EYE_PREVIEW_DIRECTORY"] {
+                let folder = URL(fileURLWithPath: path)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let store = SessionStore(defaults: nil)
+                store.ingest(picked)
+                let board = BoardController(store: store, defaults: nil, projects: ProjectSorter(file: files[1], isAvailable: { false }, ask: { _, _ in nil }),
+                                            briefs: briefs, remembersFrame: false)
+                board.show(activate: false)
+                for (name, depth) in [("verdicts", ZoomDepth.verdict), ("lines", .line), ("full", .all)] {
+                    board.board.depth = depth
+                    try? await Task.sleep(for: .milliseconds(450))
+                    board.render(to: folder.appendingPathComponent("live-\(name).png"))
+                }
+                board.close()
+            }
+            for file in files { if let file { try? FileManager.default.removeItem(at: file) } }
             NSApp.terminate(nil)
         }
     }

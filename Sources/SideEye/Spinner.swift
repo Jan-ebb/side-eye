@@ -10,10 +10,13 @@ import SwiftUI
 struct SpinningHalfDisc: NSViewRepresentable {
     let color: Color
     let turns: Bool
+    /// The width of an arc along the edge, for the larger mark in the Board's list, in place of the half disc.
+    var arc: CGFloat?
 
     func makeNSView(context: Context) -> SpinnerView { SpinnerView() }
 
     func updateNSView(_ view: SpinnerView, context: Context) {
+        view.arc = arc
         view.color = NSColor(color)
         view.turns = turns
         view.syncTurn()
@@ -30,7 +33,13 @@ final class SpinnerView: NSView {
     private let disc = CAShapeLayer()
 
     var color = NSColor.labelColor {
-        didSet { disc.fillColor = color.cgColor }
+        didSet {
+            disc.fillColor = arc == nil ? color.cgColor : nil
+            disc.strokeColor = arc == nil ? nil : color.cgColor
+        }
+    }
+    var arc: CGFloat? {
+        didSet { if arc != oldValue { needsLayout = true } }
     }
     var turns = true
 
@@ -41,7 +50,8 @@ final class SpinnerView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         disc.fillColor = color.cgColor
-        disc.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull(), "fillColor": NSNull()]
+        disc.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull(), "fillColor": NSNull(),
+                        "strokeColor": NSNull(), "lineWidth": NSNull()]
         layer?.addSublayer(disc)
     }
 
@@ -52,8 +62,17 @@ final class SpinnerView: NSView {
         super.layout()
         disc.bounds = CGRect(origin: .zero, size: bounds.size)
         disc.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        disc.path = Self.halfDisc(in: CGRect(x: bounds.midX - Self.diameter / 2, y: bounds.midY - Self.diameter / 2,
-                                             width: Self.diameter, height: Self.diameter))
+        if let arc {
+            disc.lineWidth = arc
+            disc.lineCap = .round
+            let path = CGMutablePath()
+            path.addArc(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: (min(bounds.width, bounds.height) - arc) / 2,
+                        startAngle: .pi / 2, endAngle: -.pi / 6, clockwise: true)
+            disc.path = path
+        } else {
+            disc.path = Self.halfDisc(in: CGRect(x: bounds.midX - Self.diameter / 2, y: bounds.midY - Self.diameter / 2,
+                                                 width: Self.diameter, height: Self.diameter))
+        }
         syncTurn()
     }
 

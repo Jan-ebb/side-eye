@@ -11,6 +11,9 @@ struct SessionEvidence: Sendable {
     /// The requests before the latest one, oldest first, where the app keeps them in one place: Codex and
     /// Claude Code. Only Codex briefs ask for them, to say what a whole chat has been about.
     var earlierRequests: [String] = []
+    /// The agent's last replies before the latest one, oldest first, for the same apps and use: the latest
+    /// reply alone often leaves out what was built and what is still open.
+    var earlierReplies: [String] = []
 }
 
 /// Reads bounded, session-scoped snapshots of local provider data. The caller owns their lifetime.
@@ -34,7 +37,10 @@ struct SessionEvidenceReader: Sendable {
         switch session.source {
         case .codex:
             var evidence = codex(session, includeTranscript: includeTranscript)
-            if includeHistory && includeTranscript { evidence.earlierRequests = codexHistory(session) }
+            if includeHistory && includeTranscript {
+                evidence.earlierRequests = codexHistory(session)
+                evidence.earlierReplies = codexReplies(session)
+            }
             return evidence
         case .claude: return claude(session, includeTranscript: includeTranscript, includeHistory: includeHistory)
         case .cursor: return cursor(session, includeTranscript: includeTranscript)
@@ -141,6 +147,31 @@ struct SessionEvidenceReader: Sendable {
         return Array(newestFirst.dropFirst().reversed())
     }
 
+    /// The final replies of up to three turns before the latest one in a Codex chat, oldest first.
+    private func codexReplies(_ session: Session) -> [String] {
+        guard let thread = Self.id(session, prefix: "codex:"), UUID(uuidString: thread) != nil,
+              let turn = session.activityID?.split(separator: ":").first.map(String.init), Self.validKey(turn),
+              let database = CodexProvider.database("thread_history", current: 1, in: codexHome) else { return [] }
+        let joined = Self.query(database, """
+            SELECT group_concat(reply, char(30)) FROM (
+                SELECT (
+                    SELECT substr(json_extract(output.item_json, '$.text'), -\(Self.replyLimit))
+                    FROM thread_items AS output
+                    WHERE output.thread_id = turns.thread_id AND output.turn_id = turns.turn_id
+                      AND output.item_id = turns.final_agent_item_id AND output.item_type = 'agentMessage'
+                      AND length(output.item_json) < 250000 AND json_valid(output.item_json)
+                    LIMIT 1
+                ) AS reply
+                FROM thread_turns AS turns WHERE turns.thread_id = ?1 AND turns.turn_id != ?2
+                ORDER BY turns.rollout_ordinal DESC LIMIT 3
+            ) WHERE reply IS NOT NULL
+            """, [thread, turn], columns: 1)[0]
+        return (joined ?? "").split(separator: "\u{1E}")
+            .compactMap { Self.clean(String($0), limit: Self.replyLimit) }.reversed()
+    }
+
+    private static let replyLimit = 1200
+
     private struct ClaudeDesktop: Decodable {
         struct Summary: Decodable {
             let needs_action: String?
@@ -214,6 +245,7 @@ struct SessionEvidenceReader: Sendable {
                                                working: session.status == .working, history: includeHistory)
                 if evidence.latestRequest == nil { evidence.latestRequest = pair.request }
                 if evidence.earlierRequests.isEmpty { evidence.earlierRequests = pair.earlier }
+                if evidence.earlierReplies.isEmpty { evidence.earlierReplies = pair.replies }
                 if let response = pair.response {
                     if session.status == .working {
                         evidence.activityContext = "Claude’s latest in-progress message: " + response
@@ -227,20 +259,24 @@ struct SessionEvidenceReader: Sendable {
         return evidence
     }
 
-    /// The latest request and reply, and with `history` up to ten requests before it, oldest first.
+    /// The latest request and reply, and with `history` up to ten requests and three replies before them,
+    /// oldest first.
     private static func claudeMessages(at url: URL, assistantID: String?, working: Bool, history: Bool = false)
-        -> (request: String?, response: String?, earlier: [String]) {
+        -> (request: String?, response: String?, earlier: [String], replies: [String]) {
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              let file = try? FileHandle(forReadingFrom: url) else { return (nil, nil, []) }
+              let file = try? FileHandle(forReadingFrom: url) else { return (nil, nil, [], []) }
         defer { try? file.close() }
         let cap = history ? 1_500_000 : 512_000
         guard let size = try? file.seekToEnd(),
               (try? file.seek(toOffset: size > UInt64(cap) ? size - UInt64(cap) : 0)) != nil,
-              let bytes = try? file.read(upToCount: cap) else { return (nil, nil, []) }
+              let bytes = try? file.read(upToCount: cap) else { return (nil, nil, [], []) }
         var response: String?
         var exactResponse: String?
         var request: String?
         var earlier: [String] = []
+        var replies: [String] = []
+        // Reading backwards, the first reply after a request is the last one of the turn before it.
+        var endsTurn = false
         for line in bytes.split(separator: 0x0A).reversed() {
             guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
                   let type = entry["type"] as? String, type == "user" || type == "assistant",
@@ -254,17 +290,22 @@ struct SessionEvidenceReader: Sendable {
                   !text.hasPrefix("<local-command"), !text.hasPrefix("<system-reminder"),
                   !text.hasPrefix("<command-name>"), !text.hasPrefix("[Request interrupted") else { continue }
             if type == "user" {
-                guard history else { return (text, exactResponse ?? response, []) }
+                guard history else { return (text, exactResponse ?? response, [], []) }
+                endsTurn = true
                 if request == nil { request = text; continue }
                 earlier.append(String(text.prefix(400)))
                 if earlier.count == 10 { break }
                 continue
             }
-            guard request == nil else { continue }
+            guard request == nil else {
+                if endsTurn, replies.count < 3 { replies.append(String(text.suffix(replyLimit))) }
+                endsTurn = false
+                continue
+            }
             if response == nil { response = text }
             if !working && exactResponse == nil && entry["uuid"] as? String == assistantID { exactResponse = text }
         }
-        return (request, exactResponse ?? response, earlier.reversed())
+        return (request, exactResponse ?? response, earlier.reversed(), replies.reversed())
     }
 
     private var cursorDatabase: URL {

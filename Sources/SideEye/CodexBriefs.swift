@@ -16,14 +16,32 @@ struct ChatBrief: Codable, Equatable, Sendable {
     var updated: Date
     /// Short, stable subject for the board. Older cached briefs use the original chat title.
     var topic: String?
+    /// The verdict and points Zoom shows. Nil in briefs written before Zoom.
+    var notes: ChatNotes?
 
     /// The fields Codex answers with, as named in its schema.
-    struct Answer: Decodable, Equatable, Sendable {
+    struct Answer: Equatable, Sendable {
         let headline: String
         let story: String
         let now: String
         let so_what: String
         var topic: String?
+        var notes: ChatNotes?
+    }
+}
+
+extension ChatBrief.Answer: Decodable {
+    private enum CodingKeys: String, CodingKey { case headline, story, now, so_what, topic, notes }
+
+    /// Notes in a shape Side Eye doesn't know leave the brief itself usable.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(headline: try fields.decode(String.self, forKey: .headline),
+                  story: try fields.decode(String.self, forKey: .story),
+                  now: try fields.decode(String.self, forKey: .now),
+                  so_what: try fields.decode(String.self, forKey: .so_what),
+                  topic: try fields.decodeIfPresent(String.self, forKey: .topic),
+                  notes: try? fields.decode(ChatNotes.self, forKey: .notes))
     }
 }
 
@@ -93,6 +111,16 @@ final class CodexBriefs: ObservableObject {
         memory.chats[session.id]?.basis == Self.basis(session)
     }
 
+    /// The notes, if they are about what the chat is doing now: its latest turn, or for a working chat, which
+    /// reports activity faster than Codex writes, anything written since the turn began.
+    func currentNotes(_ session: Session, workingSince: Date?) -> ChatNotes? {
+        guard isEnabled, let brief = memory.chats[session.id], let notes = brief.notes, !notes.isBlank else { return nil }
+        if brief.basis == Self.basis(session) { return notes }
+        guard session.status == .working, brief.basis.hasSuffix("|working"), let workingSince,
+              brief.updated >= workingSince else { return nil }
+        return notes
+    }
+
     /// Changes when the chat has something new to say: a new turn or message, or a new status. A reply
     /// that goes quiet says nothing new, so finished and idle count as one.
     nonisolated static func basis(_ session: Session) -> String {
@@ -126,6 +154,8 @@ final class CodexBriefs: ObservableObject {
             let brief = memory.chats[session.id]
             if brief == nil && !all && session.status != .ready && session.status != .needsInput { return false }
             if brief == nil && session.status == .idle && !all { return false }
+            // A brief from before Zoom has no notes yet: it is written again once, where chats are shown.
+            if all, let brief, brief.notes == nil { return session.status != .unknown }
             return Self.isDue(session, brief: brief, now: now)
         }
         let ids = Set(due.map(\.id))
@@ -170,8 +200,9 @@ final class CodexBriefs: ObservableObject {
             let queued = queue.removeFirst()
             // The chat as it is now: it may have moved on, or gone, since it was queued.
             guard let session = latest[queued.id] ?? (forced.contains(queued.id) ? queued : nil) else { continue }
-            guard forced.remove(session.id) != nil
-                    || Self.isDue(session, brief: memory.chats[session.id], now: now) else { continue }
+            let brief = memory.chats[session.id]
+            guard forced.remove(session.id) != nil || Self.isDue(session, brief: brief, now: now)
+                    || (brief != nil && brief?.notes == nil) else { continue }
             start(session)
         }
     }
@@ -187,7 +218,11 @@ final class CodexBriefs: ObservableObject {
                 reader.read(session, includeTranscript: true, includeHistory: true)
             }.value
             let request = BriefRequest(session: session, evidence: evidence, previous: previous)
-            let result = await ask(request)
+            var result = await ask(request)
+            if case .brief(var answer) = result {
+                answer.notes = answer.notes?.checked(against: request.input)
+                result = .brief(answer)
+            }
             self?.finish(session, result)
         }
     }
@@ -199,7 +234,8 @@ final class CodexBriefs: ObservableObject {
             problem = nil
             memory.chats[session.id] = ChatBrief(headline: answer.headline, story: answer.story, now: answer.now,
                                                  soWhat: answer.so_what, basis: Self.basis(session), updated: Date(),
-                                                 topic: answer.topic)
+                                                 topic: answer.topic,
+                                                 notes: answer.notes ?? ChatNotes())
             trim()
             save()
         case .failed(let reason):
@@ -238,6 +274,7 @@ struct BriefRequest: Sendable {
     - story: at most two short sentences, under 45 words in all, on what this chat is about and what has been done in it so far, across the whole conversation. When a previous brief is given, fold what is new into its story and cut what matters less, so it never grows longer. Leave out commit hashes, counts and minor details.
     - now: one short sentence with the most recent concrete progress, exact question, outcome, or failure. Omit details of the agent's turn lifecycle. Use an empty string when there is no specific update.
     - so_what: one sentence on why it matters and what the user should do next. If nothing is needed from them, say so plainly.
+    \(ChatNotes.instructions)
     Use the previous brief only for background. Base the current state on the latest evidence. An available reply alone says nothing about whether the task succeeded. Never infer approval or completion from the request. Write to the user as "you". No filler, no markdown, no URLs.
     """
 
@@ -258,8 +295,10 @@ struct BriefRequest: Sendable {
         if let folder = session.workspace { fields["folder"] = folder }
         if let previous {
             fields["previous brief"] = ["topic": previous.topic, "story": previous.story].compactMapValues { $0 }
+            if let notes = previous.notes, !notes.isBlank { fields["previous notes"] = notes.background }
         }
         if !evidence.earlierRequests.isEmpty { fields["earlier requests, oldest first"] = evidence.earlierRequests }
+        if !evidence.earlierReplies.isEmpty { fields["earlier replies, oldest first"] = evidence.earlierReplies }
         if let request = evidence.latestRequest { fields["latest request"] = request }
         if let reply = evidence.latestOutcome { fields["latest reply"] = reply }
         if let activity = evidence.activityContext, activity != SessionEvidence.codexCompletion {
@@ -311,8 +350,9 @@ enum CodexBriefRunner {
     nonisolated(unsafe) private static var featuresRefused = false
 
     static let schema = """
-    {"type":"object","additionalProperties":false,"required":["topic","headline","story","now","so_what"],
-     "properties":{"topic":{"type":"string"},"headline":{"type":"string"},"story":{"type":"string"},"now":{"type":"string"},"so_what":{"type":"string"}}}
+    {"type":"object","additionalProperties":false,"required":["topic","headline","story","now","so_what","notes"],
+     "properties":{"topic":{"type":"string"},"headline":{"type":"string"},"story":{"type":"string"},"now":{"type":"string"},"so_what":{"type":"string"},
+      "notes":\(ChatNotes.schema)}}
     """
 
     @Sendable static func ask(_ request: BriefRequest) async -> BriefResult {
@@ -328,12 +368,15 @@ enum CodexBriefRunner {
         }
     }
 
+    /// Named for what it asks: a copy of Side Eye from before the notes may still run and use the same folder.
+    private static let schemaFile = "brief-with-notes.json"
+
     /// An empty folder for Codex to stand in, with the answer's schema beside it.
     private static let workspace: URL? = {
         let folder = FileManager.default.temporaryDirectory.appending(path: "side-eye-codex-briefs", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
-        guard (try? Data(schema.utf8).write(to: folder.appending(path: "schema.json"), options: .atomic)) != nil
+        guard (try? Data(schema.utf8).write(to: folder.appending(path: schemaFile), options: .atomic)) != nil
         else { return nil }
         return folder
     }()
@@ -355,7 +398,7 @@ enum CodexBriefRunner {
         process.executableURL = executable
         process.arguments = arguments(model: defaults.string(forKey: "codexBriefModel") ?? model,
                                       effort: defaults.string(forKey: "codexBriefEffort") ?? "low",
-                                      schema: folder.appending(path: "schema.json"), folder: folder, features: features)
+                                      schema: folder.appending(path: schemaFile), folder: folder, features: features)
         process.currentDirectoryURL = folder
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = [executable.deletingLastPathComponent().path, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -456,7 +499,7 @@ enum CodexBriefRunner {
             let topic = answer.topic.map { tidy($0, 60) }
             let clean = ChatBrief.Answer(headline: tidy(answer.headline, 90), story: tidy(answer.story, 360),
                                          now: tidy(answer.now, 300), so_what: tidy(answer.so_what, 300),
-                                         topic: topic?.isEmpty == false ? topic : nil)
+                                         topic: topic?.isEmpty == false ? topic : nil, notes: answer.notes)
             return clean.headline.isEmpty || clean.story.isEmpty ? nil : .answer(clean)
         case "turn.failed", "error":
             let message = (event["error"] as? [String: Any])?["message"] as? String ?? event["message"] as? String

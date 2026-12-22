@@ -191,42 +191,75 @@ The cockpit is the sidebar grown to half the screen: every current chat, grouped
 
 A brief says what a chat is, where it stands and what that means for you, so a glance at the cockpit is enough to remember a chat you left an hour ago. Switch on **Brief chats with Codex** under **Settings → General**; it needs the [Codex CLI](https://github.com/openai/codex) on your Mac and signed in.
 
-- **What it says.** A one-line headline, which also replaces the summary under the chat in the list, then three parts at the top of the detail: **The story**, what the chat is about and what has been done in it so far; **Right now**, what the agent is doing, waits for or has finished; and **So what**, why it matters and what you should do next, or that nothing is needed.
-- **How it grows.** Codex gets the previous brief with each new turn and rewrites it, so the story covers the whole chat, not just the last reply. For Codex and Claude Code chats it also sees up to ten of your earlier requests.
-- **When it updates.** When a chat finishes a turn or asks for you, even with the cockpit closed, and every four minutes at most while an agent works. Opening the cockpit briefs every current chat that has none yet. Codex takes half a minute or so per brief, two at a time, the selected chat first, and at most 60 an hour. Until a new one arrives, the old brief stays, marked as being of an earlier turn.
-- **What it costs.** Each brief is one request of about 13,000 tokens to `gpt-6-luna` at low effort, counted against your Codex plan. Briefs are kept in `~/Library/Application Support/Side Eye/Briefs.json`.
+- **What it says.** A one-line headline, which also replaces the summary under the chat in the list, then three parts at the top of the detail: **The story**, what the chat is about and what has been done in it so far; **Right now**, what the agent is doing, waits for or has finished; and **So what**, why it matters and what you should do next, or that nothing is needed. With the same answer Codex writes the verdict and notes that the Board’s [list](#the-list) shows.
+- **How it grows.** Codex gets the previous brief with each new turn and rewrites it, so the story covers the whole chat, not just the last reply. For Codex and Claude Code chats it also sees up to ten of your earlier requests and the agent’s last three replies before the latest one.
+- **When it updates.** When a chat finishes a turn or asks for you, even with the cockpit closed, and every four minutes at most while an agent works. Opening the cockpit or the Board briefs every current chat that has none yet, or an older one without a verdict. Codex takes half a minute or so per brief, two at a time, the selected chat first, and at most 60 an hour. Until a new one arrives, the old brief stays, marked as being of an earlier turn.
+- **What it costs.** Each brief is one request of about 14,500 tokens to `gpt-6-luna` at low effort, counted against your Codex plan. Briefs are kept in `~/Library/Application Support/Side Eye/Briefs.json`.
 
 ### Board
 
-Click **Board** at the top of the sidebar, press **B** in the sidebar or cockpit, or press **⌃⌥B** from any app. **Open Board** is also in the Side Eye menu. The Board keeps current chats in four live columns, **Working**, **Needs you**, **Review** and **Idle**.
+Click **Board** at the top of the sidebar, press **B** in the sidebar or cockpit, or press **⌃⌥B** from any app. **Open Board** is also in the Side Eye menu. It shows your current chats in one of two views, and **V** switches between them: **[List](#the-list)**, which you read in seconds and open as far as you need, or **Columns**, a live column each for **Working**, **Needs you**, **Review** and **Idle**. With [Codex briefs](#codex-briefs) on, the Board opens as a list the first time. After that it opens in the view you used last.
+
+#### The list
+
+Every chat is an icon and one short verdict, such as **Pushed, not merged**, grouped by project. The icon in front says what is going on, and the one at the end which app the chat is in:
+
+| Icon | Status | When |
+| --- | --- | --- |
+| Orange disc with **!** | Needs you | Its app says so, or its notes have a point only you can settle and the agent isn’t working. No other status is orange. |
+| Triangle with **!** | To check | The agent has stopped and left something to look out for. |
+| Green disc with a tick | New | A reply you haven’t read, with nothing open. |
+| Turning blue ring | Working | The agent is at it. What it has open is its business until it is done. |
+| Small grey tick | Seen | Nothing new since you last looked. |
+
+- **How much you see.** **←** and **→** step every chat through **Verdict**, **One line** and **Full**, and the same three are at the top right. Chats you have seen keep to their verdict in One line. The chat you are on stays where it is on screen while the rest changes. Full has what the chat is about, then what needs you, what to look out for and what was done, each with its icon, and whether it was pushed. If the work has numbers to compare or parts still missing, it draws them as bars or a checklist.
+- **Read one chat.** **Space** opens just the chat you are on, and closes it again. A click opens it a step at a time. ↓ opens the next chat as far, so you can read on.
+- **What is going on.** The top of the list counts the chats of each status. Click a count to see only those, and again for all of them. The icon beside a project is that of its most pressing chat. Side Eye decides the status, not Codex, and each project lists its chats in the order of the table.
+- **What needs you.** **⇧N** leaves only the chats that wait for you, each with the one fact to know and the answers that would settle it. An answer is copied and its chat opens, where you paste it: no agent app takes a reply from outside.
+- **What it can’t vouch for.** Codex writes the verdicts and notes. Side Eye drops any point, answer or picture with a number that isn’t in what Codex was given, and shows notes only while they are about the chat’s current turn. A wrong word can still get through, so open the chat before you act on something big.
+- **Without notes.** A chat Codex hasn’t read yet shows its own summary, or just its name. The bar at the bottom says how many it is still reading.
+
+Side Eye remembers how much you see, and always opens with every chat in the list.
+
+#### Columns
 
 - **Projects.** The list uses the same projects and attention order as the cockpit. **All projects** groups cards by project in each column. Pick a project to see its chats across all four states. Chats without a project appear under their app.
 - **Cards.** The title tells you what the conversation is about. A single update highlights the work underway, a decision you need to make, or the latest result. Side Eye uses a current Codex brief or local summary and skips generic completion messages. When there’s no useful update, the column tells you the state. The app icon and time sit below the text. A dot marks unread replies.
 - **Detail.** The card in focus shows the same detail as in the cockpit beside the columns. Space hides it and shows it again, and the board remembers which. Narrow windows scroll the columns sideways.
 - **An app while it is open.** While the board is open Side Eye has a Dock icon and a place in ⌘Tab, and ⌃⌘F or the green button makes it full screen. Closing the board makes Side Eye a menu-bar app again. If the board is open when Side Eye quits, it opens again, full screen if it was, the next time Side Eye starts.
-- **Live.** While the board can be seen, working chats get fresh summaries as they would in the open sidebar, and with Codex briefs on, every current chat is briefed as it changes. Behind other windows or minimized, it stops asking for them.
+- **Live.** In both views, while the board can be seen, working chats get fresh summaries as they would in the open sidebar, and with Codex briefs on, every current chat is briefed as it changes. Behind other windows or minimized, it stops asking for them.
 
 #### Board keys
 
-**⌘K** searches for commands, projects and chats across the whole Board. Return on a project shows its Board, and Return on a current chat goes to its card. ⌘Return opens the chat in its app. Return on a [History](#search-all-chats) result opens it directly in its app. **?** shows the keyboard shortcuts.
+**⌘K** searches for commands, projects and chats across the whole Board. Return on a project goes to it, and Return on a current chat goes to its card. ⌘Return opens the chat in its app. Return on a [History](#search-all-chats) result opens it directly in its app. **?** shows the keyboard shortcuts of the view you are in.
+
+These keys fit the view:
+
+| Key | In the list | In Columns |
+| --- | --- | --- |
+| ← / → | Less or more of every chat: Verdict, One line, Full. | Move to the next column that has cards, at about the same height. |
+| 1–9 | Go to a project. | 1–4 go to Working, Needs you, Review or Idle. |
+| ⇧N | Only the chats that need you, or all of them again. | |
+| ⇧1–⇧4 | | Hide a column or show it again. |
+| Space | Open the chat you are on all the way, or close it. | Show or hide the detail. PgDn / PgUp scroll it. |
+| 0 | | Show all projects. |
+
+These do the same in both:
 
 | Key | Action |
 | --- | --- |
-| ↑ / ↓, or J / K | Move up or down a column. ⌥↑ / ⌥↓ go to its top or bottom. |
-| ← / → | Move to the next column that has cards, at about the same height. |
+| V | Switch between List and Columns, with the same chat selected. |
+| ↑ / ↓, or J / K | Move up or down. ⌥↑ / ⌥↓ go to the top or bottom of the list or column. |
 | [ / ] | Switch to the previous or next project. |
-| 0 | Show all projects. |
-| 1 / 2 / 3 / 4 | Go to Working, Needs you, Review or Idle. G then W, N, R or I also works. |
+| G, then W, N, R or I | Go to the first chat that is working, needs you, is ready for review or is idle. |
 | N | The next chat that needs you: questions first, then unread replies. |
-| / or ⌘F | Filter every column as you type. Return keeps the filter; Esc clears it. |
-| X | Select or unselect the card in focus. ⇧↑ / ⇧↓ select as you move, and ⌘A selects the cards in the current view. ⌘-click and ⇧-click work too. Changing projects clears the selection. |
+| / or ⌘F | Filter the chats as you type. Return keeps the filter; Esc clears it. |
+| X | Select or unselect the card in focus. ⇧↑ / ⇧↓ select as you move, and ⌘A selects every chat in the current view. ⌘-click and ⇧-click work too. Changing projects clears the selection. |
 | Return or O | Open the chat in its app. The board stays open. |
 | E or Delete, L, F, U | Archive, move to Later, favorite, mark read or unread: the selected chats, or the one in focus. Z or ⌘Z undoes. |
 | R | Have Codex brief the chats again now. |
 | ⌘⇧C | Copy the chats' briefs, to paste into a message or a standup. |
-| Space | Show or hide the detail. PgDn / PgUp scroll it. |
-| ⇧1–⇧4 | Hide a column or show it again. |
-| Esc | One step back: the filter, then the selection, then the focus. |
+| Esc | One step back: the filter, then the selection, then chats you opened in the list, then the focus. |
 
 To give a chat Side Eye does not find a row of its own, choose **Add chat link…** from the menu bar icon and paste the chat’s share or deep link.
 
@@ -302,9 +335,9 @@ To check a build, run:
 - `--self-test` runs the logic checks on sample chats and prints what passed.
 - `--cockpit-check` opens the cockpit on sample chats from several repos, with a stand-in for the model that sorts them into projects, checks its grouping and keys, and prints how long it took to open. With `SIDE_EYE_PREVIEW_DIRECTORY` set, it saves pictures of it there.
 - `--ui-check` opens the sidebar with sample chats and checks its layout and keys. Run it with the main app closed so it can register the same shortcuts. Add `--pointer-check` to test the real global shortcut and pointer hover, which briefly moves the pointer. `--settings-check` and `--welcome-check` open those two windows without touching your settings.
-- `--board-check` opens the board on the same sample chats, checks its columns, its keys, palette, filter and selection, and its Dock icon, and with `SIDE_EYE_PREVIEW_DIRECTORY` set saves pictures of it there. It does not take the keyboard, so typing elsewhere while it runs cannot reach it.
+- `--board-check` opens the board on the same sample chats, checks the list and the columns, their keys, palette, filter and selection, that the selected row stays in place while the list changes depth, and its Dock icon, and with `SIDE_EYE_PREVIEW_DIRECTORY` set saves pictures of it there. It does not take the keyboard, so typing elsewhere while it runs cannot reach it.
 - `SIDE_EYE_COCKPIT_SNAPSHOT=/path/to/file.png` set when starting the app itself (`Side Eye.app/Contents/MacOS/SideEye`), with the installed copy quit, opens the cockpit on your real chats after 12 seconds, draws it into that file and quits. `SIDE_EYE_COCKPIT_SNAPSHOT_WAIT` sets how many seconds it stays open first, 4 by default; with briefs on, give Codex about 60.
-- `--brief-check` has your real Codex CLI brief the newest chat from each app (three, or `SIDE_EYE_BRIEF_COUNT`) and prints the briefs and how long they took. It sends those chats to OpenAI as briefs do, and saves nothing.
+- `--brief-check` has your real Codex CLI brief the newest chat from each app (three, or `SIDE_EYE_BRIEF_COUNT`, which goes on to the next newest) and prints the briefs, their notes and how long they took. With `SIDE_EYE_PREVIEW_DIRECTORY` set, it saves pictures of those chats in the Board’s list there. It sends those chats to OpenAI as briefs do, and saves nothing. With a count of 0 it asks Codex nothing and draws your current chats from the briefs you already have.
 - `--diagnostics` first prints the Usage tab in words as it would open now: percentages, reset times and plans, no chat text. It fetches only for apps whose **Show usage** is on, and never prints a token. Then it scans your real chats and, after about 15 seconds, prints counts only: chats per app, how many can be opened, and how many summaries were generated locally. A newly built copy can report none generated on its first one or two runs: its server is still compiling GPU code when the report prints. Run it again.
 
 A copy you build yourself has no llama.cpp server inside and uses Homebrew’s (`brew install llama.cpp`). To put one in, install cmake, run `./Scripts/llama-server.sh /tmp/llama-server` and set `SIDE_EYE_LLAMA_SERVER=/tmp/llama-server` when running the packaging script. That script fetches llama.cpp at a pinned commit and builds its server with nothing left to load from Homebrew. `./Scripts/release.sh` does both steps. To build a copy with the model inside as well, set `SIDE_EYE_SUMMARY_MODEL` to the verified GGUF file.

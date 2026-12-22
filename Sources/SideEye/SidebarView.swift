@@ -193,6 +193,12 @@ struct OverlayColors {
     /// A quota close to its limit: the bar, and its share in words.
     var usageWarning: Color { color(0xF2B04E, 0xE08A1E) }
     var usageWarningText: Color { color(0xF5C577, 0xA85F06) }
+    /// The Board's list draws its status icons larger and brighter than the thin marks elsewhere, in the same
+    /// hues: orange waits for you, and no other status has it.
+    var attention: Color { color(0xF2B04E, 0xE9962B) }
+    var attentionInk: Color { color(0x2A1B05, 0x2A1B05) }
+    var fresh: Color { color(0x6CCB93, 0x2F9457) }
+    var busy: Color { color(0x5BB8EA, 0x1E88C7) }
     var reviewBadgeFill: Color { color(0x274336, 0xCDEBD4) }
     var workingBadgeFill: Color { color(0x263E50, 0xCBE8F6) }
 

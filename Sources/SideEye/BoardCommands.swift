@@ -6,7 +6,7 @@ enum BoardAction: String, CaseIterable, Identifiable {
     // Navigate
     case moveDown, moveUp, moveLeft, moveRight, columnTop, columnBottom, nextAttention
     case goWorking, goNeedsYou, goReview, goIdle, filter
-    case previousProject, nextProject, allProjects
+    case previousProject, nextProject, allProjects, goProject
     // Select
     case mark, markDown, markUp, markAll, clearMarks
     // Chats
@@ -14,6 +14,7 @@ enum BoardAction: String, CaseIterable, Identifiable {
     // View
     case peek, detailDown, detailUp, palette, help, escape
     case toggleWorking, toggleNeedsYou, toggleReview, toggleIdle
+    case switchMode, deeper, shallower, onlyWaiting
     // Window
     case fullScreen, settings, closeBoard
 
@@ -27,11 +28,12 @@ enum BoardAction: String, CaseIterable, Identifiable {
         switch self {
         case .moveDown, .moveUp, .moveLeft, .moveRight, .columnTop, .columnBottom, .nextAttention,
              .goWorking, .goNeedsYou, .goReview, .goIdle, .filter,
-             .previousProject, .nextProject, .allProjects: .navigate
+             .previousProject, .nextProject, .allProjects, .goProject: .navigate
         case .mark, .markDown, .markUp, .markAll, .clearMarks: .select
         case .open, .archive, .later, .favorite, .toggleRead, .rebrief, .copyBrief, .undo: .chats
         case .peek, .detailDown, .detailUp, .palette, .help, .escape,
-             .toggleWorking, .toggleNeedsYou, .toggleReview, .toggleIdle: .view
+             .toggleWorking, .toggleNeedsYou, .toggleReview, .toggleIdle,
+             .switchMode, .deeper, .shallower, .onlyWaiting: .view
         case .fullScreen, .settings, .closeBoard: .window
         }
     }
@@ -54,6 +56,7 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case .previousProject: "Previous project"
         case .nextProject: "Next project"
         case .allProjects: "Show all projects"
+        case .goProject: "Go to a project"
         case .mark: "Select or unselect"
         case .markDown: "Select down"
         case .markUp: "Select up"
@@ -77,10 +80,42 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case .toggleNeedsYou: "Show or hide Needs you"
         case .toggleReview: "Show or hide Review"
         case .toggleIdle: "Show or hide Idle"
+        case .switchMode: "Switch between List and Columns"
+        case .deeper: "More of every chat"
+        case .shallower: "Less of every chat"
+        case .onlyWaiting: "Only chats that need you"
         case .fullScreen: "Full screen"
         case .settings: "Settings"
         case .closeBoard: "Close the board"
         }
+    }
+
+    /// Whether it does anything in this view of the board.
+    func isAvailable(in mode: BoardMode) -> Bool {
+        switch self {
+        case .moveLeft, .moveRight, .allProjects, .toggleWorking, .toggleNeedsYou, .toggleReview, .toggleIdle,
+             .detailDown, .detailUp: mode == .columns
+        case .goProject, .deeper, .shallower, .onlyWaiting: mode == .zoom
+        default: true
+        }
+    }
+
+    /// The name in a view of the board: one has a list, the other columns.
+    func title(in mode: BoardMode) -> String {
+        guard mode == .zoom else { return title }
+        switch self {
+        case .columnTop: return "Top of the list"
+        case .columnBottom: return "Bottom of the list"
+        case .peek: return "Open or close this chat"
+        default: return title
+        }
+    }
+
+    /// Its keys in a view of the board. The same keys do the matching thing in both: numbers go to a group,
+    /// and ← → step sideways, through columns or depths.
+    func keys(in mode: BoardMode) -> [[String]] {
+        guard mode == .zoom, column != nil else { return keys }
+        return keys.filter { $0.count > 1 }
     }
 
     /// Each way to press it; a way with two keys is a sequence, such as G then W.
@@ -100,6 +135,7 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case .previousProject: [["["]]
         case .nextProject: [["]"]]
         case .allProjects: [["0"]]
+        case .goProject: [["1–9"]]
         case .filter: [["/"], ["⌘F"]]
         case .mark: [["X"]]
         case .markDown: [["⇧↓"], ["⇧J"]]
@@ -124,6 +160,10 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case .toggleNeedsYou: [["⇧2"]]
         case .toggleReview: [["⇧3"]]
         case .toggleIdle: [["⇧4"]]
+        case .switchMode: [["V"]]
+        case .deeper: [["→"]]
+        case .shallower: [["←"]]
+        case .onlyWaiting: [["⇧N"]]
         case .fullScreen: [["⌃⌘F"]]
         case .settings: [["⌘,"]]
         case .closeBoard: [["⌘W"]]
@@ -137,7 +177,7 @@ enum BoardAction: String, CaseIterable, Identifiable {
     var inPalette: Bool {
         switch self {
         case .moveDown, .moveUp, .moveLeft, .moveRight, .markDown, .markUp, .escape, .detailDown, .detailUp,
-             .palette: false
+             .goProject, .palette: false
         default: true
         }
     }
@@ -188,7 +228,12 @@ enum BoardAction: String, CaseIterable, Identifiable {
 
     /// What a key does, given the first key of a sequence when one was pressed. Nil leaves it to the menus,
     /// such as ⌘W and ⌃⌘F.
-    static func action(for press: Press, chord: String?) -> BoardAction? {
+    static func action(for press: Press, chord: String?, mode: BoardMode = .columns) -> BoardAction? {
+        if mode == .zoom, chord == nil, !press.command, !press.control, !press.option {
+            if let action = zoomAction(for: press) { return action }
+            // What only the columns have must not change them unseen.
+            return self.action(for: press, chord: nil).flatMap { $0.isAvailable(in: .zoom) ? $0 : nil }
+        }
         if chord == chordKey {
             guard !press.command, !press.control, !press.option else { return nil }
             switch press.letter {
@@ -265,9 +310,21 @@ enum BoardAction: String, CaseIterable, Identifiable {
         case "f", "p": return .favorite
         case "u": return .toggleRead
         case "r": return .rebrief
+        case "v": return .switchMode
         case "z": return .undo
         default: return nil
         }
+    }
+
+    /// The keys that mean something else in Zoom.
+    private static func zoomAction(for press: Press) -> BoardAction? {
+        switch press.code {
+        case 123 where !press.shift: return .shallower
+        case 124 where !press.shift: return .deeper
+        default: break
+        }
+        if press.shift { return press.letter == "n" ? .onlyWaiting : nil }
+        return ("1"..."9").contains(press.letter) && press.letter.count == 1 ? .goProject : nil
     }
 
     // MARK: Palette

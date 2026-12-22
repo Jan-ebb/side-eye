@@ -115,6 +115,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         board.onLater = { [weak self] sessions in
             if sessions.count == 1 { self?.toggleLater(sessions[0]) } else { self?.toggleLater(sessions) }
         }
+        // No app takes a reply from outside, so an answer goes to the clipboard and the chat opens for it.
+        board.onAnswer = { [weak self, weak overlay] answer, session in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(answer, forType: .string)
+            self?.open(session)
+            overlay?.report("Copied “\(answer)”. Paste it into the chat.")
+        }
         board.onShowSettings = { [weak self] in self?.showSettings() }
         board.onReport = { [weak overlay] in overlay?.report($0) }
         board.onTogglePin = { [weak overlay] in overlay?.togglePin($0) }
