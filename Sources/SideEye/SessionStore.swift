@@ -952,7 +952,7 @@ final class SessionStore: ObservableObject {
 
     func removeTarget(allowSelection: Bool) -> Session? {
         if allowSelection {
-            // Archiving, Later and the star are for chats that are not archived, wherever they are listed.
+            // Archive and Later only act on current, unarchived chats.
             guard filter != .archive, let selectedID, !isArchived(selectedID) else { return nil }
             guard rows.contains(where: { $0.id == selectedID }) else { return nil }
             return shownRows.first { $0.id == selectedID }?.session

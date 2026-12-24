@@ -1278,6 +1278,7 @@ final class OverlayController {
         sendTestKey("z", code: 6)
         precondition(store.shownRows.map(\.id) == inbox, "Z should undo archive all read")
         store.selectedID = "row-6"
+        sendTestKey("f", code: 3)
         sendTestKey("e", code: 14)
         precondition(!store.rows.contains { $0.id == "row-6" }, "E should still archive one chat")
         // A search from the Inbox finds the archived chat too, below the chats that are still active.
@@ -1292,8 +1293,22 @@ final class OverlayController {
             renderPreview(in: URL(fileURLWithPath: previewDirectory).appendingPathComponent("archive-search"))
         }
         store.setQuery(nil)
+        // Favorites keeps both archived chats and chats no longer in the live scan.
+        let saved = Session(id: "saved", source: .codex, title: "Old notes", status: .idle,
+                            updatedAt: .distantPast, route: .url("codex://threads/saved"))
+        store.togglePin(saved)
+        store.setFilter(.favorites)
+        precondition(store.shownRows.map(\.id) == ["row-6", saved.id] && store.selectedID == "row-6")
+        sendTestKey("f", code: 3)
+        precondition(store.shownRows.map(\.id) == [saved.id] && store.isArchived("row-6"),
+                     "F should remove an archived favorite without restoring it")
+        sendTestKey("p", code: 35)
+        precondition(store.shownRows.isEmpty && store.selectedID == nil,
+                     "P should remove a favorite kept only as a saved snapshot")
         showArchive()
         store.selectedID = "row-6"
+        sendTestKey("f", code: 3)
+        precondition(!store.isPinned("row-6"), "F should still do nothing in Archive")
         sendTestKey("e", code: 14, flags: .shift)
         precondition(store.filter == .archive, "⇧E should do nothing outside the Inbox")
         sendTestKey("r", code: 15)
@@ -1665,8 +1680,9 @@ final class OverlayController {
                     }
                     return true
                 case "f", "p":
-                    if store.filter != .archive, !event.isARepeat, let target = store.removeTarget(allowSelection: true) {
-                        togglePin(target)
+                    // A favorite can outlive its Inbox row, even after the chat is archived.
+                    if store.filter != .archive, !event.isARepeat, let row = rows.first(where: { $0.id == store.selectedID }) {
+                        togglePin(row.session)
                     }
                     return true
                 case "h":

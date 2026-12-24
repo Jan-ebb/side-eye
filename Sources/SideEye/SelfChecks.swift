@@ -3199,6 +3199,11 @@ enum SelfChecks {
         precondition(store.togglePin(old) == true && store.shownRows.map(\.id) == [old.id])
         store.setQuery(nil)
         precondition(store.favoriteRows.map(\.id) == [old.id] && store.shownRows.map(\.id) == [live.id])
+        precondition(store.togglePin(old) == false)
+        let reloaded = SessionStore(defaults: defaults)
+        reloaded.ingest([live, later, archived, old], now: now)
+        precondition(!reloaded.isPinned(old.id) && reloaded.favoriteRows.isEmpty,
+                     "A removed favorite should stay removed when its chat reappears after relaunch")
         store.setQuery("maps")
         wait()
         precondition(store.shownRows.first?.isHistorical == true)
