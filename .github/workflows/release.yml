@@ -3,30 +3,49 @@ name: Release
 # Push a tag such as v0.16.0 that matches the VERSION file. The workflow builds a universal app with
 # llama.cpp's server inside and publishes it as a GitHub release, which is where install.sh finds it.
 #
-# Both workflows use GitHub's Intel macOS machines: the Apple silicon ones were too scarce to be
-# assigned within the queue limit. The release script builds for both architectures either way.
+# Tag pushes use Intel. If a runner stalls, run Release from main with the same tag to retry
+# on Apple silicon. Both paths build the universal app from the tagged commit.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag matching VERSION on main (e.g. v0.31.0)
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release:
-    runs-on: macos-26-intel
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'macos-26' || 'macos-26-intel' }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Check out the existing release on retry
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "v$(tr -d '[:space:]' < VERSION)" = "$RELEASE_TAG"
+          git merge-base --is-ancestor "refs/tags/$RELEASE_TAG" "$GITHUB_SHA"
+          git checkout --detach "refs/tags/$RELEASE_TAG"
       - name: Use the newest Xcode
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
       - name: Check the tag matches VERSION
-        run: test "v$(tr -d '[:space:]' < VERSION)" = "$GITHUB_REF_NAME"
+        run: test "v$(tr -d '[:space:]' < VERSION)" = "$RELEASE_TAG"
       - name: Make sure cmake is installed
         # Only needed when the release script has to build llama.cpp's server itself.
         run: command -v cmake || brew install cmake
+      - name: Compile the universal app separately on retry
+        if: github.event_name == 'workflow_dispatch'
+        run: swift build --configuration release --arch arm64 --arch x86_64
       - name: Build the download
         # Signed with Side Eye's own certificate (Scripts/signing.sh), so an update keeps what people
         # allowed. Without the two secrets the build is signed ad-hoc and the release says so.
@@ -37,17 +56,20 @@ jobs:
           if [ -n "$SIGNING_P12_BASE64" ]; then
             printf '%s' "$SIGNING_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/side-eye-signing.p12"
             export SIDE_EYE_SIGNING_P12="$RUNNER_TEMP/side-eye-signing.p12"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "::error::Manual retries require the release signing certificate"
+            exit 1
           else
             echo "::warning::No signing certificate: this release is signed ad-hoc"
           fi
           ./Scripts/release.sh
       - name: Logic checks
         # The self-test is part of the app, so it runs in the very app people download, with no debug
-        # build of its own. This runner is Intel, so it checks that half of the app.
+        # build of its own. This checks the runner's native architecture.
         run: '"dist/Side Eye.app/Contents/MacOS/SideEye" --self-test'
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/SideEye-*.zip dist/SideEye-*.zip.sha256 \
-            --title "Side Eye ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release create "$RELEASE_TAG" dist/SideEye-*.zip dist/SideEye-*.zip.sha256 \
+            --verify-tag --title "Side Eye ${RELEASE_TAG#v}" --generate-notes
