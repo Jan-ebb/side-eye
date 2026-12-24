@@ -34,6 +34,8 @@ enum AntigravityStore {
         var viewedAt: Double = 0
         /// 1 is idle, 2 running, 3 canceling and 4 busy.
         var runStatus: UInt64 = 0
+        /// How the chat was launched. An interactive chat can also be busy in the background.
+        var isNoninteractiveCLI = false
         var isBusyInBackground = false
         var hasRunningSubagents = false
         var isWaiting = false
@@ -94,9 +96,11 @@ enum AntigravityStore {
 
     static func summary(_ bytes: [UInt8], forHistory: Bool = false) -> Summary {
         var result = Summary()
+        var fromCLI = false
+        var noninteractive = false
         for field in fields(bytes) {
-            // Search needs the title, time, folder and visibility flags. Skip pending questions and status.
-            if forHistory && ![1, 3, 15, 17, 22].contains(field.number) { continue }
+            // Search keeps the title, time, folder, origin and visibility. Skip pending questions and status.
+            if forHistory && ![1, 3, 10, 15, 17, 20, 22].contains(field.number) { continue }
             switch field.number {
             case 1: result.title = result.title ?? string(field.bytes)
             case 3: result.modifiedAt = time(field.bytes)
@@ -132,9 +136,11 @@ enum AntigravityStore {
                     case 8: result.isListed = false
                     case 12: if fields(item.bytes).contains(where: { $0.number == 3 && $0.value != 0 }) { result.isListed = false }
                     case 16: if item.value != 0 { result.isListed = false }
+                    case 25: noninteractive = item.value == 2 // InteractionMode.NON_INTERACTIVE
                     default: break
                     }
                 }
+            case 20: fromCLI = field.value == 17 // CortexTrajectorySource.CLI
             case 21: result.isBusyInBackground = field.value != 0
             // A side question, or a chat that only writes a commit message.
             case 22: if field.value == 22 || field.value == 23 { result.isListed = false }
@@ -144,6 +150,7 @@ enum AntigravityStore {
             default: break
             }
         }
+        result.isNoninteractiveCLI = fromCLI && noninteractive
         return result
     }
 

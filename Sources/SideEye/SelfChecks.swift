@@ -103,6 +103,7 @@ enum SelfChecks {
         precondition(crowded.numberEntry == "" && crowded.selectedID == "many-13")
 
         checkAttentionFilters(now: now)
+        checkCompletionNudges(now: now)
         checkAttentionMarkers(now: now)
         checkClosingQuestions(now: now)
         checkLater(now: now)
@@ -1776,6 +1777,8 @@ enum SelfChecks {
                 + part(17, part(6, "root") + facts) + flag(22, 4) + more
         }
         func asks(_ question: String) -> [UInt8] { flag(1, 138) + flag(4, 9) + part(154, part(1, part(1, question))) }
+        let cli = flag(20, 17)
+        let noninteractive = flag(25, 2)
         let ids = (1...17).map { String(format: "0a6f1c2e-0000-4000-8000-%012d", $0) }
         let parent = ids[0]
         let rows: [(id: String, summary: [UInt8])] = [
@@ -1783,12 +1786,13 @@ enum SelfChecks {
             // You renamed this one, and have not had it open since it finished.
             (ids[1], part(1, "Count the lanterns in the store room") + part(3, time(clock - 500)) + flag(5, 1)
                 + part(10, time(clock - 560)) + part(15, part(1, "Lantern inventory") + part(7, time(clock - 900)))),
-            (ids[2], summary("Buoy repaint plan", age: 20, run: 2)),
+            (ids[2], summary("Buoy repaint plan", age: 20, run: 2, facts: noninteractive, more: cli)),
             // The agent itself is idle while the subagents it started still work.
-            (ids[3], summary("Slipway survey", age: 30, more: flag(21, 1) + flag(30, 1))),
+            (ids[3], summary("Slipway survey", age: 30, facts: flag(25, 1), more: cli + flag(21, 1) + flag(30, 1))),
             (ids[4], summary("Ferry timetable", age: 40, run: 2,
                              more: part(8, part(1, asks("Which season should the timetable cover?")) + flag(2, 6)))),
-            (ids[5], summary("Mooring fees", age: 50, run: 2, more: part(8, part(1, flag(1, 21) + flag(4, 9)) + flag(2, 3)))),
+            (ids[5], summary("Mooring fees", age: 50, run: 2, facts: noninteractive,
+                             more: cli + part(8, part(1, flag(1, 21) + flag(4, 9)) + flag(2, 3)))),
             // Stopped before the agent said anything.
             (ids[6], summary("Net repair notes", age: 70, asked: 70)),
             (ids[7], summary("Old harbour map", age: 80, notes: flag(4, 1))),
@@ -1847,7 +1851,11 @@ enum SelfChecks {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false, forKey: Source.cursor.enabledKey)
         defaults.set(false, forKey: Source.grok.enabledKey)
-        let provider = DesktopProvider(home: home, defaults: defaults)
+        final class Launches: @unchecked Sendable {
+            var owners: AntigravityLaunches.Owners = [:]
+        }
+        let launches = Launches()
+        let provider = DesktopProvider(home: home, defaults: defaults, antigravityOwners: { _ in launches.owners })
         let note = root.appendingPathComponent("daemon/hub_1.json")
         try! Data(#"{"pid":\#(ProcessInfo.processInfo.processIdentifier),"httpPort":1}"#.utf8).write(to: note)
         var chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
@@ -1865,6 +1873,38 @@ enum SelfChecks {
         precondition(chat(15)!.status == .ready && chat(15)!.reviewedBySource == nil, "A chat you marked unread is unread")
         precondition(chat(2)!.status == .working && chat(3)!.status == .working,
                      "A running agent, and one waiting on its subagents, are working")
+        precondition(chat(2)!.isAgentLaunched == false && chat(5)!.isAgentLaunched == false,
+                     "CLI mode alone should never mute a completion")
+        for path in ["/bin/claude", "/test/.local/share/claude/versions/2.1.0", "/test/Contents/Resources/codex"] {
+            precondition(AntigravityLaunches.isAgent(path))
+        }
+        for path in ["/test/Contents/MacOS/Claude", "/test/Contents/MacOS/Codex", "/bin/zsh", "/bin/node"] {
+            precondition(!AntigravityLaunches.isAgent(path), "A desktop app or generic launcher is not an agent")
+        }
+        let agent = AntigravityLaunches.Owner.agent(startedAt: clock - 120)
+        launches.owners = [ids[2]: agent, ids[3]: agent, ids[5]: .unverified]
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chat(2)!.isAgentLaunched == true && chat(3)!.isAgentLaunched == false
+                     && chat(5)!.isAgentLaunched == false,
+                     "With no database changes, only the matching noninteractive agent run should be quiet")
+        launches.owners = [ids[2]: .unverified, ids[5]: agent]
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chat(2)!.isAgentLaunched == false && chat(5)!.isAgentLaunched == true,
+                     "An unverified owner should clear a previous match, and approvals should still be detected")
+        launches.owners = [ids[2]: .agent(startedAt: clock - 1)]
+        precondition(provider.scan().first { $0.id == chat(2)!.id }?.isAgentLaunched == false,
+                     "A new process cannot have sent a prompt that predates it")
+        launches.owners = [ids[2]: agent]
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        launches.owners = [:]
+        let nextProvider = DesktopProvider(home: home, defaults: defaults, antigravityOwners: { _ in [:] })
+        let historical = nextProvider.history().first { $0.id == chat(2)!.id }
+        precondition(historical?.isAgentLaunched == true && historical?.status == .idle,
+                     "History should keep launch metadata without treating the chat as running")
+        for bytes in [cli, part(17, noninteractive), flag(20, 1) + part(17, noninteractive), cli + part(17, flag(25, 99))] {
+            precondition(!AntigravityStore.summary(bytes).isNoninteractiveCLI,
+                         "Only a known CLI source and explicit noninteractive mode together identify a background run")
+        }
         precondition(chat(4)!.status == .needsInput && chat(5)!.status == .needsInput, "A step that waits for you needs you")
         precondition(chat(6)!.status == .idle && chat(12)!.status == .idle,
                      "A chat stopped before any reply, and one you ended, are idle")
@@ -1893,11 +1933,26 @@ enum SelfChecks {
         precondition(AntigravityStore.latestTurn(of: "../" + ids[0], home: home) == nil
                      && AntigravityStore.summary(of: "not-a-chat", home: home) == nil, "Only a chat's own name opens a file")
 
-        // Antigravity has quit: nothing runs, whatever its list was left saying.
+        // A terminal process can keep working even if the desktop app has quit.
         try! Data(#"{"pid":2147483646}"#.utf8).write(to: note)
+        launches.owners = [ids[2]: .unverified]
+        chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
+        precondition(chat(2)!.status == .working && chat(2)!.isAgentLaunched == false,
+                     "A manual CLI run should not announce completion while it is still running")
+        launches.owners = [ids[2]: agent]
+        precondition(provider.scan().first { $0.id == chat(2)!.id }?.isAgentLaunched == true)
+        launches.owners = [:]
         chats = Dictionary(uniqueKeysWithValues: provider.scan().map { ($0.id, $0) })
         precondition(chat(2)!.status == .ready && chat(3)!.status == .ready && chat(4)!.status == .needsInput,
                      "With Antigravity closed a chat left marked as running is not working")
+
+        writeList([(ids[2], summary("Buoy repaint plan", age: 8, asked: 80, facts: noninteractive, more: cli))])
+        let completed = nextProvider.scan().first!
+        precondition(completed.isAgentLaunched == true && completed.status == .ready,
+                     "The same turn should stay quiet after the process exits, the reply changes and Side Eye restarts")
+        writeList([(ids[2], summary("Buoy repaint plan", age: 6, asked: 7, facts: noninteractive, more: cli))])
+        precondition(nextProvider.scan().first?.isAgentLaunched == false,
+                     "The next prompt in the same CLI chat must earn its own match")
 
         // The list changes on disk: the next scan reads it again.
         writeList([(ids[2], summary("Buoy repaint plan", age: 5, viewed: 1))])
@@ -2008,6 +2063,52 @@ enum SelfChecks {
         precondition(RailPlacement.panelTop(for: 46, near: bottomRail.maxY, in: visible) == bottomRail.maxY)
         precondition(RailPlacement.panelTop(for: height, near: visible.maxY + 20, in: visible) == visible.maxY - inset)
         precondition(RailPlacement.panelTop(for: visible.height, near: bottomRail.maxY, in: visible) == visible.maxY)
+    }
+
+    private static func checkCompletionNudges(now: Date) {
+        let suite = "side-eye.completion-nudges.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { preconditionFailure("Missing test preferences") }
+        defer { discard(defaults, suite: suite) }
+        let store = SessionStore(defaults: defaults)
+        var nudged: [String] = []
+        store.onAttention = { nudged += $0.map(\.id) }
+        func chats(_ status: SessionStatus) -> [Session] {
+            var delegated = sample("delegated", .antigravity, "Review", status, now)
+            delegated.isAgentLaunched = true
+            var interactive = sample("interactive", .antigravity, "Review", status, now)
+            interactive.isAgentLaunched = false
+            var manual = sample("manual", .antigravity, "Review", status, now)
+            manual.isAgentLaunched = false
+            return [delegated, interactive, manual, sample("unknown", .antigravity, "Review", status, now),
+                    sample("other", .claude, "Review", status, now)]
+        }
+        let finished = chats(.ready)
+        store.ingest(chats(.working), now: now)
+        store.ingest(finished, now: now)
+        precondition(nudged.sorted() == ["interactive", "manual", "other", "unknown"] && !store.isAttentionPending(for: finished[0]),
+                     "Only a confirmed agent-launched Antigravity completion should be quiet by default")
+        precondition(store.attentionCount == 5 && store.shownRows.count == 5 && store.shownRows.allSatisfy(\.needsReview),
+                     "Quiet completions should stay visible, unread and counted")
+        precondition(store.isAttentionPending(for: chats(.needsInput)[0]),
+                     "A background run waiting for approval should still nudge")
+
+        nudged.removeAll()
+        store.setNotifyOnCompletion(true, for: finished[0])
+        store.setNotifyOnCompletion(false, for: finished[1])
+        store.ingest(finished, now: now)
+        precondition(nudged.isEmpty && !store.isAttentionPending(for: finished[1]),
+                     "Changing a preference should drop a muted nudge without replaying an old completion")
+        let reloaded = SessionStore(defaults: defaults)
+        reloaded.onAttention = { nudged += $0.map(\.id) }
+        reloaded.ingest(finished, now: now)
+        precondition(nudged.isEmpty && reloaded.notifiesOnCompletion(finished[0]) && !reloaded.notifiesOnCompletion(finished[1]))
+        reloaded.ingest(chats(.needsInput), now: now)
+        precondition(nudged.sorted() == ["delegated", "interactive", "manual", "other", "unknown"],
+                     "Completion preferences must leave input requests alone")
+        nudged.removeAll()
+        reloaded.ingest(finished, now: now)
+        precondition(nudged.sorted() == ["delegated", "manual", "other", "unknown"],
+                     "Completion overrides follow the chat ID across relaunches, even for chats with the same title")
     }
 
     private static func checkAttentionFilters(now: Date) {
@@ -3988,6 +4089,11 @@ enum SelfChecks {
             if position == 7 {
                 return sample("row-7", .cursor, "Explore sidebar spacing", .idle, now.addingTimeInterval(-2_700))
             }
+            if position == 8 {
+                var review = sample("row-8", .antigravity, "Review the export changes", .working, previousDay)
+                review.isAgentLaunched = true
+                return review
+            }
             let title = position == 13 ? "Check billing report" : "Session \(position)"
             // Working, so the keyboard checks have more than nine numbered rows in the Inbox.
             return sample("row-\(position)", .codex, title, .working, previousDay.addingTimeInterval(-Double(position)),
@@ -4108,6 +4214,25 @@ enum SelfChecks {
                 store.markRead(changed[2])
                 precondition(!overlay.isNudging && store.rows.first { $0.id == "three" }?.statusLabel == "Needs you")
                 store.setFilter(.all)
+
+                let i = changed.firstIndex { $0.id == "row-8" }!
+                var review = sample("row-8", .antigravity, changed[i].title, .ready, Date())
+                review.isAgentLaunched = true
+                changed[i] = review
+                store.ingest(changed)
+                precondition(!overlay.isNudging && store.shownRows.contains { $0.id == review.id && $0.needsReview })
+                store.setNotifyOnCompletion(true, for: review)
+                precondition(!overlay.isNudging, "Opting in must not replay a completion")
+                changed[i].activityID = "next-review"
+                store.ingest(changed)
+                precondition(overlay.isNudging, "The next review should nudge after opting in")
+                store.setNotifyOnCompletion(false, for: review)
+                precondition(!overlay.isNudging, "Muting a visible completion should remove it")
+                changed[i] = sample(review.id, .antigravity, review.title, .needsInput, Date())
+                changed[i].isAgentLaunched = true
+                store.ingest(changed)
+                precondition(overlay.isNudging, "A quiet chat should still nudge for approval")
+                overlay.clearAttentionNudge()
             }
             print("Native overlay checks passed. Registered \(Shortcut.allCases.count - missing.count)/\(Shortcut.allCases.count) global shortcuts.")
             if !missing.isEmpty { print("Unavailable: " + missing.map(\.glyph).joined(separator: ", ")) }

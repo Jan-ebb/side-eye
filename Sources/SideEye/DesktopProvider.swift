@@ -18,12 +18,16 @@ final class DesktopProvider: @unchecked Sendable {
     private var cursorCloudPhases: [String: String] = [:]
     private var antigravityStamp: [FileStamp?] = []
     private var antigravityChats: [AntigravityStore.Chat] = []
+    private static let agentTurnsKey = "antigravityAgentTurns"
+    private let antigravityOwners: @Sendable (URL) -> AntigravityLaunches.Owners
     private let cursorIsOpen: @Sendable () -> Bool
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard,
+         antigravityOwners: @escaping @Sendable (URL) -> AntigravityLaunches.Owners = { AntigravityLaunches.owners(home: $0) },
          cursorIsOpen: @escaping @Sendable () -> Bool = DesktopProvider.cursorAppIsOpen) {
         self.home = home
         self.defaults = defaults
+        self.antigravityOwners = antigravityOwners
         self.cursorIsOpen = cursorIsOpen
     }
 
@@ -48,9 +52,14 @@ final class DesktopProvider: @unchecked Sendable {
         if Source.grok.isEnabled(in: defaults) { sessions += grokSessions(since: nil) }
         if Source.antigravity.isEnabled(in: defaults),
            let chats = AntigravityStore.chats(home: home, forHistory: true) {
-            sessions += chats.map { Self.antigravitySession($0, status: .idle) }
+            let turns = recordedAgentTurns
+            sessions += chats.map { Self.antigravitySession($0, status: .idle, agentTurns: turns) }
         }
         return sessions
+    }
+
+    private var recordedAgentTurns: [String: Double] {
+        defaults.dictionary(forKey: Self.agentTurnsKey) as? [String: Double] ?? [:]
     }
 
     private func antigravitySessions(since cutoff: Date) -> [Session] {
@@ -70,12 +79,23 @@ final class DesktopProvider: @unchecked Sendable {
         let recent = antigravityChats.filter {
             $0.summary.isListed && Date(timeIntervalSince1970: $0.summary.modifiedAt) >= cutoff
         }
+        // A process can appear or exit while the database stays unchanged. Keep only the
+        // recent list's confirmed prompt times, separate from the user's per-chat choices.
+        let previous = recordedAgentTurns
+        let owners = recent.contains { $0.summary.isNoninteractiveCLI } ? antigravityOwners(home) : [:]
+        let turns = AntigravityLaunches.agentTurns(in: recent, owners: owners, previous: previous)
+        if turns != previous { defaults.set(turns, forKey: Self.agentTurnsKey) }
         guard !recent.isEmpty else { return [] }
         let open = AntigravityStore.isOpen(home: home)
-        return recent.map { Self.antigravitySession($0, status: $0.summary.status(open: open)) }
+        return recent.map { chat in
+            // A CLI can keep working with the desktop daemon closed, whoever started it.
+            let liveCLI = chat.summary.isNoninteractiveCLI && owners[chat.id.lowercased()] != nil
+            return Self.antigravitySession(chat, status: chat.summary.status(open: open || liveCLI), agentTurns: turns)
+        }
     }
 
-    private static func antigravitySession(_ chat: AntigravityStore.Chat, status: SessionStatus) -> Session {
+    private static func antigravitySession(_ chat: AntigravityStore.Chat, status: SessionStatus,
+                                           agentTurns: [String: Double]) -> Session {
         let summary = chat.summary
         let updatedAt = Date(timeIntervalSince1970: summary.modifiedAt)
         return Session(
@@ -86,7 +106,8 @@ final class DesktopProvider: @unchecked Sendable {
             route: .antigravity(chat: chat.id),
             // Antigravity knows whether you had the chat open since, so a read reply stays in Review without a dot.
             reviewedBySource: status == .ready && !summary.isUnread ? true : nil,
-            completedAt: status == .ready ? updatedAt : nil
+            completedAt: status == .ready ? updatedAt : nil,
+            isAgentLaunched: summary.isNoninteractiveCLI && agentTurns[chat.id.lowercased()] == summary.askedAt
         )
     }
 

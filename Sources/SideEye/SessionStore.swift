@@ -88,6 +88,7 @@ final class SessionStore: ObservableObject {
     nonisolated static let subchatsPreferenceKey = "showsSubchats"
     private static let briefingPreferenceKey = "sidebarUsesBriefing"
     private static let pinnedPreferenceKey = "pinnedSessionIDs"
+    private static let completionOverridesKey = "completionNudgeOverrides"
     static let maxPins = 30
     static let maxArchived = 500
     private static let staleAge: TimeInterval = 8 * 60 * 60
@@ -125,6 +126,7 @@ final class SessionStore: ObservableObject {
     @Published private(set) var hiddenUpdate: String?
     /// Favorites, in the order they were added. They stay in their groups in the Inbox and have their own tab.
     @Published private(set) var pinnedIDs: [String]
+    @Published private var completionOverrides: [String: Bool]
     @Published private(set) var showsAutomationRuns: Bool
     @Published private(set) var showsSubchats: Bool
     @Published var numberEntry: String? {
@@ -683,6 +685,7 @@ final class SessionStore: ObservableObject {
         summaryNoteHidden = defaults?.bool(forKey: "summaryNoteHidden") ?? false
         hiddenUpdate = defaults?.string(forKey: "updateNoteHiddenVersion")
         pinnedIDs = defaults?.stringArray(forKey: Self.pinnedPreferenceKey) ?? []
+        completionOverrides = defaults?.dictionary(forKey: Self.completionOverridesKey) as? [String: Bool] ?? [:]
         showsAutomationRuns = defaults?.bool(forKey: Self.automationRunsPreferenceKey) ?? false
         showsSubchats = defaults?.bool(forKey: Self.subchatsPreferenceKey) ?? false
         grokMainOnly = defaults?.bool(forKey: "grokMainAgentsOnly") ?? false
@@ -750,6 +753,7 @@ final class SessionStore: ObservableObject {
                 guard let session = combined[id] else { continue }
                 let saved = favorites[id]
                 if saved == nil || saved?.title != session.title || saved?.route != session.route
+                    || saved?.isAgentLaunched != session.isAgentLaunched
                     || session.updatedAt.timeIntervalSince(saved?.updatedAt ?? .distantPast) > 3_600 {
                     favorites[id] = Self.snapshot(of: session)
                 }
@@ -796,8 +800,22 @@ final class SessionStore: ObservableObject {
         if changed { rebuild() }
     }
 
+    /// Only an Antigravity turn traced to an agent finishes quietly by default.
+    func notifiesOnCompletion(_ session: Session) -> Bool {
+        completionOverrides[session.id] ?? (session.source != .antigravity || session.isAgentLaunched != true)
+    }
+
+    func setNotifyOnCompletion(_ enabled: Bool, for session: Session) {
+        guard enabled != notifiesOnCompletion(session) else { return }
+        completionOverrides[session.id] = enabled
+        defaults?.set(completionOverrides, forKey: Self.completionOverridesKey)
+        onRowsChanged?() // Drop any now-muted completion from the visible nudge.
+    }
+
     func isAttentionPending(for session: Session) -> Bool {
-        isVisible(session) && !isDeferred(session.id) && shouldReview(session, includingManual: false)
+        // Keep unread counts and explicit input requests independent of completion nudges.
+        if session.status == .ready && !notifiesOnCompletion(session) { return false }
+        return isVisible(session) && !isDeferred(session.id) && shouldReview(session, includingManual: false)
     }
 
     func acknowledge(_ session: Session) {
@@ -1120,7 +1138,7 @@ final class SessionStore: ObservableObject {
         Session(id: session.id, source: session.source, title: session.title, detail: session.detail,
                 status: .unknown, updatedAt: session.updatedAt, route: session.route,
                 completedAt: session.completedAt, isAutomationRun: session.isAutomationRun,
-                isSubchat: session.isSubchat)
+                isSubchat: session.isSubchat, isAgentLaunched: session.isAgentLaunched)
     }
 
     private func trimArchive(now: Date) {

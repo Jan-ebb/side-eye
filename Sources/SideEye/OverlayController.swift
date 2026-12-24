@@ -433,8 +433,9 @@ final class OverlayController {
     func openPalette(choosingLater: Bool = false) {
         if !isShowing || !keyboardPinned { show(keyboard: true) }
         setNumberEntry(nil)
-        store.setQuery(nil)
+        // Capture the search selection before clearing the query can select a different Inbox row.
         store.openPalette(choosingLater: choosingLater)
+        store.setQuery(nil)
         position()
     }
 
@@ -874,6 +875,18 @@ final class OverlayController {
         press("\r", code: 36)
         precondition(store.palette == nil && store.isPinned("three"), "↵ should run the chosen command and close")
         press("p", code: 35)
+        for enabled in [false, true] {
+            press("/", code: 44)
+            press("research", code: 15)
+            precondition(store.selectedID == "four")
+            press("k", code: 40, flags: .command)
+            press("notify", code: 45)
+            precondition(store.paletteTarget?.id == "four" && store.selectedPaletteEntry?.action == .command(.completionAlerts))
+            press("\r", code: 36)
+            precondition(store.palette == nil && store.notifiesOnCompletion(store.session(id: "four")!) == enabled,
+                         "The palette should toggle completion alerts on the selected idle chat")
+        }
+        store.selectedID = "three"
         press("h", code: 4)
         precondition(store.palette?.choosingLater == true, "H should ask when the chat comes back")
         press("\u{1b}", code: 53)
@@ -1778,6 +1791,12 @@ final class OverlayController {
             case .archive: if let target { onHide?(target) }
             case .later: if let target { onLater?(target) }
             case .pin: if let target { togglePin(target) }
+            case .completionAlerts:
+                if let target {
+                    let enabled = !store.notifiesOnCompletion(target)
+                    store.setNotifyOnCompletion(enabled, for: target)
+                    report("Completion alerts \(enabled ? "on" : "off") for “\(target.title)”")
+                }
             case .read:
                 if let row = store.paletteTarget {
                     if row.needsReview { store.markRead(row.session) } else { store.markUnread(row.session) }

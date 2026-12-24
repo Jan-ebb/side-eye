@@ -122,6 +122,12 @@ Press **/** in the Inbox or cockpit, or **⌘K** in the sidebar or board. Type p
 
 A newly completed turn or input request produces a quiet nudge at the screen edge, and the pill shows the number of chats that still need attention. Pending input requests count until they’re resolved or archived, even after you read them.
 
+Right-click a chat in the sidebar and toggle **Notify when finished**, or select it and search for **notify** in ⌘K. Side Eye remembers the choice for that chat. A crossed-out bell means completions stay quiet. You still see unread replies under Review, and requests for input still nudge you. **Settings → General → Nudge me about chats** controls all chat nudges.
+
+By default, an Antigravity review finishes quietly only when Side Eye can trace its command-line run to another agent, such as Claude Code or Codex. Interactive chats and commands you run yourself still notify you. A new prompt in the same chat gets a fresh check.
+
+Side Eye matches the chat’s open presence file to the running Antigravity CLI and checks which process launched it. This check uses no command arguments or message text. Side Eye remembers the chat ID and prompt time locally for recent matches. If it misses a short run or can’t identify the launcher, completion alerts stay on.
+
 ### Keys
 
 Single keys act on the list while the sidebar is open. Letters are commands, so typing only searches after / or inside ⌘K. The next chat to act on is selected when the sidebar opens, a new input request first, then an unread reply, so Return opens it. The bar under the list shows the keys that list is for, and offers Z after you archive a chat or move it to Later.

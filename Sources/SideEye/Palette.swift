@@ -2,7 +2,7 @@ import Foundation
 
 /// Everything the ⌘K palette can do. Each command shows its own key, so the palette teaches the shortcuts.
 enum PaletteCommand: String, CaseIterable {
-    case open, archive, later, laterUntil, pin, read, restore
+    case open, archive, later, laterUntil, pin, read, completionAlerts, restore
     case previews, archiveRead, showAll, showFavorites, showLater, archiveList, jump, search, undo, settings
     case cockpit
 }
@@ -183,11 +183,15 @@ extension SessionStore {
                 entry(.laterUntil, "Later until…", key: "H", symbol: "alarm", keywords: "snooze remind time"),
             ]
         }
+        let notify = notifiesOnCompletion(row.session)
         entries += [
             entry(.pin, isPinned(row.id) ? "Unfavorite" : "Favorite", key: "F", symbol: "star",
                   keywords: "favorites pin star keep add remove"),
             entry(.read, row.needsReview ? "Mark as read" : "Mark as unread", key: "⌘U", symbol: "circlebadge",
                   keywords: "unread seen"),
+            entry(.completionAlerts, notify ? "Mute completion alerts" : "Notify when finished",
+                  key: nil, symbol: notify ? "bell.slash" : "bell",
+                  keywords: "notify notifications nudges finish completion alerts"),
         ]
         return entries
     }

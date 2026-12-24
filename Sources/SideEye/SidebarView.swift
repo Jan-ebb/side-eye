@@ -943,6 +943,7 @@ struct SidebarView: View {
         return SidebarRow(row: row, position: position, isNext: isNext, preview: preview, stateLabel: stateLabel,
                           archived: archived,
                           returnLabel: returnLabel, isFavorite: store.isPinned(row.id),
+                          quietCompletion: !inArchive(row) && !store.notifiesOnCompletion(row.session),
                           canFavorite: canFavorite && !jumping && !archived,
                           toggleFavorite: { togglePin(row.session) },
                           jumping: jumping, searching: store.isSearching,
@@ -1100,6 +1101,13 @@ struct SidebarView: View {
                 }
                 Button("Archive", systemImage: "archivebox") { hide(row.session) }
             }
+        }
+        if !inArchive(row) {
+            Divider()
+            Toggle("Notify when finished", isOn: Binding(
+                get: { store.notifiesOnCompletion(row.session) },
+                set: { store.setNotifyOnCompletion($0, for: row.session) }
+            ))
         }
     }
 
@@ -1458,6 +1466,7 @@ private struct SidebarRow: View {
     /// In Later, for a chat with a return time: when it comes back.
     let returnLabel: String?
     let isFavorite: Bool
+    let quietCompletion: Bool
     let canFavorite: Bool
     let toggleFavorite: () -> Void
     let jumping: Bool
@@ -1501,6 +1510,12 @@ private struct SidebarRow: View {
                         .accessibilityHidden(true)
                     title
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if quietCompletion {
+                        Image(systemName: "bell.slash")
+                            .font(.system(size: 11))
+                            .foregroundStyle(colors.secondary)
+                            .accessibilityHidden(true)
+                    }
                     // Unread is a bold title and one dot. Its color says nothing about status; the group
                     // band or the status icon does that. Reading changes how the row looks, not where it is.
                     if row.needsReview {
@@ -1580,11 +1595,13 @@ private struct SidebarRow: View {
             }
         }
         .help([session.title, session.source.name, session.detail, isMain ? "Main Grok Bot agent" : nil, row.stateTitle,
+               quietCompletion ? "Completion alerts off. Right-click to turn them on." : nil,
                row.stateDescription, row.timestampDescription, session.stateSummary, keyHelp, actionHelp,
                keyboardSelected && !jumping && !row.isHistorical ? (row.needsReview ? "⌘U Mark as read" : "⌘U Mark as unread") : nil]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityLabel(session.title)
         .accessibilityValue([session.source.name, isMain ? "Main agent" : nil, archived ? "Archived" : nil, row.stateTitle,
+                             quietCompletion ? "Completion alerts off" : nil,
                              isNext ? "Next to act on" : nil, row.needsReview ? "Unread" : nil,
                              row.timestampDescription, session.stateSummary,
                              jumping || searching ? "Row \(position)" : "Shortcut \(numberShortcut)"]

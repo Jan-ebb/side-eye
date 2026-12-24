@@ -126,7 +126,7 @@ final class ClaudeProvider: @unchecked Sendable {
         var sessions: [String: Session] = [:]
 
         for entry in entries {
-            guard let process = Self.processInfo(entry.pid), Self.isSameProcess(process, entry: entry) else {
+            guard let process = LocalProcess.info(entry.pid), Self.isSameProcess(process, entry: entry) else {
                 continue
             }
 
@@ -208,7 +208,7 @@ final class ClaudeProvider: @unchecked Sendable {
                                        activityID: String(updatedAt.timeIntervalSince1970),
                                        completedAt: changed && status == .ready ? updatedAt : nil)
             } else if let pid = agent.pid, let sessionID = agent.sessionId, UUID(uuidString: sessionID) != nil,
-                      let process = Self.processInfo(pid),
+                      let process = LocalProcess.info(pid),
                       let tty = Self.terminalDevice(process),
                       Self.isClaudeProcess(pid),
                       abs(Double(process.pbi_start_tvsec) - Double(agent.startedAt) / 1_000) < 30 {
@@ -531,14 +531,6 @@ final class ClaudeProvider: @unchecked Sendable {
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    private static func processInfo(_ pid: Int32) -> proc_bsdinfo? {
-        var info = proc_bsdinfo()
-        let length = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, length) == length,
-              info.pbi_uid == getuid(), info.pbi_status != SZOMB else { return nil }
-        return info
-    }
-
     private static func isSameProcess(_ process: proc_bsdinfo, entry: RegistryEntry) -> Bool {
         guard isClaudeProcess(entry.pid) else { return false }
         if let start = entry.procStart {
@@ -558,15 +550,8 @@ final class ClaudeProvider: @unchecked Sendable {
         return formatter
     }()
 
-    private static func executablePath(_ pid: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0, let end = buffer.firstIndex(of: 0) else { return nil }
-        return String(decoding: buffer.prefix(end).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-    }
-
     private static func isClaudeProcess(_ pid: Int32) -> Bool {
-        guard let path = executablePath(pid) else { return false }
+        guard let path = LocalProcess.executablePath(pid) else { return false }
         return URL(fileURLWithPath: path).lastPathComponent.lowercased() == "claude" ||
             path.contains("/.local/share/claude/versions/")
     }
@@ -671,14 +656,14 @@ final class ClaudeProvider: @unchecked Sendable {
     private static func liveInteractivePID(sessionID: String, tty: String) -> Int32? {
         let provider = ClaudeProvider()
         if let entry = provider.registryEntries().first(where: { $0.sessionId == sessionID }),
-           let process = processInfo(entry.pid), isSameProcess(process, entry: entry),
+           let process = LocalProcess.info(entry.pid), isSameProcess(process, entry: entry),
            terminalDevice(process) == tty { return entry.pid }
 
         guard let executable = claudeExecutable(in: provider.home),
               let data = command(executable, ["agents", "--json"], timeout: 0.6, outputLimit: 2 * 1_024 * 1_024),
               let entries = try? JSONDecoder().decode([AgentEntry].self, from: data),
               let pid = entries.first(where: { $0.sessionId == sessionID })?.pid,
-              let process = processInfo(pid), isClaudeProcess(pid),
+              let process = LocalProcess.info(pid), isClaudeProcess(pid),
               terminalDevice(process) == tty else { return nil }
         return pid
     }
@@ -688,7 +673,7 @@ final class ClaudeProvider: @unchecked Sendable {
         let known = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty"]
         var current = pid
         for _ in 0..<12 {
-            guard let process = processInfo(current), process.pbi_ppid > 1 else { return nil }
+            guard let process = LocalProcess.info(current), process.pbi_ppid > 1 else { return nil }
             current = Int32(process.pbi_ppid)
             if let bundle = NSRunningApplication(processIdentifier: current)?.bundleIdentifier,
                known.contains(bundle) { return bundle }
