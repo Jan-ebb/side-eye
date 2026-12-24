@@ -43,11 +43,13 @@ final class SessionScanner: @unchecked Sendable {
 
     func shutdown() async {
         timer?.cancel()
+        queue.async { [self] in desktop.antigravityLaunches.setEnabled(false) }
         await summaries.shutdown()
     }
 
     private func scan() {
         let defaults = UserDefaults.standard
+        desktop.antigravityLaunches.setEnabled(Source.antigravity.isEnabled(in: defaults))
         let includesAutomation = defaults.bool(forKey: SessionStore.automationRunsPreferenceKey)
         let includesSubchats = defaults.bool(forKey: SessionStore.subchatsPreferenceKey)
         let codexSessions: [Session]

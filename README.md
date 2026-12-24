@@ -126,7 +126,7 @@ Right-click a chat in the sidebar and toggle **Notify when finished**, or select
 
 By default, an Antigravity review finishes quietly only when Side Eye can trace its command-line run to another agent, such as Claude Code or Codex. Interactive chats and commands you run yourself still notify you. A new prompt in the same chat gets a fresh check.
 
-Side Eye matches the chat’s open presence file to the running Antigravity CLI and checks which process launched it. This check uses no command arguments or message text. Side Eye remembers the chat ID and prompt time locally for recent matches. If it misses a short run or can’t identify the launcher, completion alerts stay on.
+While Antigravity is enabled, Side Eye watches for new chat locks and changes to Antigravity’s local CLI chat list. This lets it check the launcher while a short job is running, even if the job finishes between sidebar updates. It matches the open lock to the process and remembers the chat ID and prompt time locally. The check uses no command arguments or message text. If the process has already exited before Side Eye can identify it, you still get a completion alert.
 
 ### Keys
 

@@ -19,7 +19,7 @@ final class DesktopProvider: @unchecked Sendable {
     private var antigravityStamp: [FileStamp?] = []
     private var antigravityChats: [AntigravityStore.Chat] = []
     private static let agentTurnsKey = "antigravityAgentTurns"
-    private let antigravityOwners: @Sendable (URL) -> AntigravityLaunches.Owners
+    let antigravityLaunches: AntigravityLaunchMonitor
     private let cursorIsOpen: @Sendable () -> Bool
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser, defaults: UserDefaults = .standard,
@@ -27,7 +27,7 @@ final class DesktopProvider: @unchecked Sendable {
          cursorIsOpen: @escaping @Sendable () -> Bool = DesktopProvider.cursorAppIsOpen) {
         self.home = home
         self.defaults = defaults
-        self.antigravityOwners = antigravityOwners
+        antigravityLaunches = AntigravityLaunchMonitor(home: home, owners: antigravityOwners)
         self.cursorIsOpen = cursorIsOpen
     }
 
@@ -82,14 +82,15 @@ final class DesktopProvider: @unchecked Sendable {
         // A process can appear or exit while the database stays unchanged. Keep only the
         // recent list's confirmed prompt times, separate from the user's per-chat choices.
         let previous = recordedAgentTurns
-        let owners = recent.contains { $0.summary.isNoninteractiveCLI } ? antigravityOwners(home) : [:]
-        let turns = AntigravityLaunches.agentTurns(in: recent, owners: owners, previous: previous)
+        let launches = recent.contains { $0.summary.isNoninteractiveCLI } ? antigravityLaunches.snapshot() : nil
+        let turns = AntigravityLaunches.agentTurns(in: recent, owners: launches?.live ?? [:],
+                                                   recent: launches?.recent ?? [:], previous: previous)
         if turns != previous { defaults.set(turns, forKey: Self.agentTurnsKey) }
         guard !recent.isEmpty else { return [] }
         let open = AntigravityStore.isOpen(home: home)
         return recent.map { chat in
             // A CLI can keep working with the desktop daemon closed, whoever started it.
-            let liveCLI = chat.summary.isNoninteractiveCLI && owners[chat.id.lowercased()] != nil
+            let liveCLI = chat.summary.isNoninteractiveCLI && launches?.live[chat.id.lowercased()] != nil
             return Self.antigravitySession(chat, status: chat.summary.status(open: open || liveCLI), agentTurns: turns)
         }
     }

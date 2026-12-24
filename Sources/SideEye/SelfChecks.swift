@@ -125,6 +125,7 @@ enum SelfChecks {
         checkDetailLines(now: now)
         checkCursorRoster(now: now)
         checkAntigravity(now: now)
+        checkAntigravityLaunchEvents()
         checkOpenAtLogin()
         checkSummaryNote(now: now)
         checkUpdates(now: now)
@@ -1756,6 +1757,51 @@ enum SelfChecks {
         var footer = fixtureVarint(metaOffset) + fixtureVarint(meta.count) + fixtureVarint(indexOffset) + fixtureVarint(index.count)
         footer += [UInt8](repeating: 0, count: 40 - footer.count)
         return table + footer + [0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb]
+    }
+
+    /// Simulate a process that exits before Side Eye can read a single desktop summary.
+    /// Exercise actual filesystem notifications with a controlled owner instead of a real agent.
+    private static func checkAntigravityLaunchEvents() {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent("side-eye-launch-" + UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let cli = home.appendingPathComponent(AntigravityLaunches.folder)
+        let presence = cli.appendingPathComponent("presence")
+        try! files.createDirectory(at: presence, withIntermediateDirectories: true)
+        let id = UUID().uuidString.lowercased()
+        let lock = presence.appendingPathComponent(id + ".lock")
+        let journal = cli.appendingPathComponent("conversation_summaries.db-wal")
+        try! Data().write(to: journal)
+        let running = home.appendingPathComponent("running")
+        for signal in [lock, journal] {
+            let captured = DispatchSemaphore(value: 0)
+            let start = Date().timeIntervalSince1970 - 1
+            let monitor = AntigravityLaunchMonitor(home: home) { _ in
+                guard FileManager.default.fileExists(atPath: running.path) else { return [:] }
+                captured.signal()
+                return [id: .agent(startedAt: start)]
+            }
+            monitor.setEnabled(true)
+            try! Data().write(to: running)
+            try! Data([1]).write(to: signal)
+            precondition(captured.wait(timeout: .now() + 5) == .success, "A new lock or a reused chat's journal should wake the monitor")
+            try! files.removeItem(at: running)
+            let result = monitor.snapshot()
+            precondition(result.live.isEmpty && result.recent[id] != nil, "An exited owner is evidence, never a live session")
+            let observed = result.recent[id]!.observedAt
+            func matched(_ asked: Double, cli: Bool = true) -> Bool {
+                var summary = AntigravityStore.Summary()
+                summary.isNoninteractiveCLI = cli
+                summary.askedAt = asked
+                let chat = AntigravityStore.Chat(id: id, summary: summary)
+                return AntigravityLaunches.agentTurns(in: [chat], owners: result.live,
+                    recent: result.recent, previous: [:])[id] == asked
+            }
+            precondition(matched(start + 0.5) && !matched(start - 1) && !matched(observed + 0.01) && !matched(start + 0.5, cli: false),
+                         "Only a CLI prompt within the observed process lifetime should be quiet")
+            monitor.setEnabled(false)
+            precondition(monitor.snapshot().recent.isEmpty, "Turning Antigravity off should discard pending observations")
+        }
     }
 
     /// Antigravity's list of chats and the steps of each, as its own files hold them.

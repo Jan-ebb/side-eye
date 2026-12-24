@@ -4,21 +4,31 @@ import Foundation
 /// A CLI run can come from an agent or a person. Match the process to its own chat using
 /// the presence file it holds open. The file stays on disk after the process has exited.
 enum AntigravityLaunches {
+    static let folder = ".gemini/antigravity-cli"
+
     enum Owner: Equatable {
         case agent(startedAt: TimeInterval)
         case unverified
     }
     typealias Owners = [String: Owner]
 
+    struct Observation {
+        let owner: Owner
+        let observedAt: TimeInterval
+    }
+
     /// Keep a match after the CLI exits, but only for the same prompt. The reply changes the
     /// modification time, while the next prompt (possibly sent by a person) changes askedAt.
     static func agentTurns(in chats: [AntigravityStore.Chat], owners: Owners,
-                           previous: [String: Double]) -> [String: Double] {
+                           recent: [String: Observation], previous: [String: Double]) -> [String: Double] {
         var turns: [String: Double] = [:]
         for chat in chats where chat.summary.isNoninteractiveCLI && chat.summary.askedAt > 0 {
             let id = chat.id.lowercased()
             let askedAt = chat.summary.askedAt
-            switch owners[id] {
+            // A lock seen before this prompt cannot identify who sent it. A later manual
+            // follow-up in the same chat must never inherit an earlier agent's match.
+            let sighting = recent[id].flatMap { askedAt <= $0.observedAt ? $0.owner : nil }
+            switch owners[id] ?? sighting {
             case .agent(let startedAt):
                 if startedAt <= askedAt { turns[id] = askedAt }
             case .unverified: break
@@ -30,7 +40,7 @@ enum AntigravityLaunches {
     }
 
     static func owners(home: URL) -> Owners {
-        let directory = home.appendingPathComponent(".gemini/antigravity-cli/presence").path
+        let directory = home.appendingPathComponent(folder + "/presence").path
         guard FileManager.default.fileExists(atPath: directory) else { return [:] }
         var result: Owners = [:]
         for pid in cliProcesses() {
